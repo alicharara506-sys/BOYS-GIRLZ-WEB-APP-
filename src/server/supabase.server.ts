@@ -1,8 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
+import { isLocalSupabase } from "../../scripts/supabase-connection.mjs";
 export function supabaseConfig() {
   const url = process.env.SUPABASE_URL || "";
   const key = process.env.SUPABASE_ANON_KEY || "";
-  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url) || !key)
+  if ((!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url) && !isLocalSupabase(url)) || !key)
     throw new Error(
       "Connect the Boys & Girlz Supabase project in .env before starting the app.",
     );

@@ -3,11 +3,14 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
   type ReactNode,
   type FormEvent,
 } from "react";
-import { useFetcher } from "react-router";
+import { createPortal } from "react-dom";
+import { Link, useFetcher, useLocation, useSearchParams } from "react-router";
 import { LoaderCircle, X } from "lucide-react";
+import type { OwnerSaleQuote } from "../../server/commerce/adapters.server";
 export const TokenContext = createContext("");
 export const usd = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(
@@ -27,17 +30,47 @@ export const flag = (f: FormData, k: string) => f.get(k) === "on";
 export type CommandReply = {
   error?: string;
   success?: string;
-  result?: { id?: string; number?: number; code?: string };
+  result?: { id?: string; number?: number; code?: string; quote?: OwnerSaleQuote };
+  quote?: OwnerSaleQuote;
 };
 export function useCommand() {
   const token = useContext(TokenContext);
   const fetcher = useFetcher<CommandReply>();
-  const run = (intent: string, payload: unknown) =>
-    fetcher.submit(
-      { csrfToken: token, intent, payload: JSON.stringify(payload) },
-      { method: "post", action: "/admin" },
-    );
-  return { run, busy: fetcher.state !== "idle", data: fetcher.data, fetcher };
+  const inFlight = useRef(false);
+  useEffect(() => {
+    if (fetcher.state === "idle") inFlight.current = false;
+  }, [fetcher.state]);
+  const submit = (intent: string, payload: unknown, form?: FormData) => {
+    if (inFlight.current || fetcher.state !== "idle") return false;
+    inFlight.current = true;
+    const fields = {
+      csrfToken: token,
+      intent,
+      payload: JSON.stringify(payload),
+    };
+    if (form) {
+      for (const [name, value] of Object.entries(fields)) form.set(name, value);
+    }
+    try {
+      fetcher.submit(form || fields, {
+        method: "post",
+        action: "/admin",
+        ...(form ? ({ encType: "multipart/form-data" } as const) : {}),
+      });
+    } catch (error) {
+      inFlight.current = false;
+      throw error;
+    }
+    return true;
+  };
+  const run = (intent: string, payload: unknown) => submit(intent, payload);
+  return {
+    run,
+    submit,
+    busy: fetcher.state !== "idle",
+    data: fetcher.data,
+    fetcher,
+  };
 }
 export function Feedback({ data }: { data?: CommandReply }) {
   return (
@@ -74,16 +107,24 @@ export function CommandForm({
   children: ReactNode;
   label?: string;
   className?: string;
-  onSaved?: () => void;
+  onSaved?: (form: HTMLFormElement) => void;
 }) {
   const cmd = useCommand();
+  const form = useRef<HTMLFormElement>(null);
+  const awaitingSave = useRef(false);
+  useEffect(() => {
+    if (!cmd.busy && awaitingSave.current && cmd.data) {
+      awaitingSave.current = false;
+      if (cmd.data.success && form.current) onSaved?.(form.current);
+    }
+  }, [cmd.busy, cmd.data, onSaved]);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    cmd.run(intent, build(new FormData(event.currentTarget)));
-    onSaved?.();
+    if (cmd.run(intent, build(new FormData(event.currentTarget))))
+      awaitingSave.current = true;
   };
   return (
-    <form className={`co-form ${className}`} onSubmit={submit}>
+    <form ref={form} className={`co-form ${className}`} onSubmit={submit}>
       <Feedback data={cmd.data} />
       {children}
       <button className="co-button primary" type="submit" disabled={cmd.busy}>
@@ -124,6 +165,7 @@ export function Field({
     <label className="co-field">
       <span>{label}</span>
       <input
+        key={`${name}:${value ?? ""}`}
         name={name}
         type={type}
         defaultValue={value}
@@ -150,7 +192,7 @@ export function Select({
   return (
     <label className="co-field">
       <span>{label}</span>
-      <select name={name} defaultValue={value}>
+      <select key={`${name}:${value ?? ""}`} name={name} defaultValue={value}>
         {options.map((o) => (
           <option
             key={typeof o === "string" ? o : o.value}
@@ -174,7 +216,12 @@ export function Check({
 }) {
   return (
     <label className="co-check">
-      <input name={name} type="checkbox" defaultChecked={value} />
+      <input
+        key={`${name}:${Boolean(value)}`}
+        name={name}
+        type="checkbox"
+        defaultChecked={value}
+      />
       {label}
     </label>
   );
@@ -219,6 +266,19 @@ export function Badge({
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="co-empty">{children}</div>;
 }
+type ModalEntry = { panel: HTMLElement; backdrop: HTMLElement };
+const modalStack: ModalEntry[] = [];
+let modalOverflow = "";
+function syncModals() {
+  modalStack.forEach(({ panel, backdrop }, index) => {
+    const top = index === modalStack.length - 1;
+    backdrop.inert = !top;
+    backdrop.style.zIndex = String(100 + index);
+    panel.setAttribute("aria-modal", String(top));
+    if (top) panel.removeAttribute("aria-hidden");
+    else panel.setAttribute("aria-hidden", "true");
+  });
+}
 export function Modal({
   title,
   children,
@@ -231,11 +291,18 @@ export function Modal({
   className?: string;
 }) {
   const dialog = useRef<HTMLElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  useEffect(() => setPortalTarget(document.body), []);
   useEffect(() => {
+    if (!portalTarget || !dialog.current || !backdrop.current) return;
     const previous = document.activeElement as HTMLElement | null;
-    const overflow = document.body.style.overflow;
+    const entry = { panel: dialog.current, backdrop: backdrop.current };
+    if (!modalStack.length) modalOverflow = document.body.style.overflow;
+    modalStack.push(entry);
+    syncModals();
     document.body.style.overflow = "hidden";
     const focusable = () =>
       Array.from(
@@ -243,8 +310,10 @@ export function Modal({
           'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
         ) || [],
       ).filter((el) => el.getClientRects().length > 0);
-    focusable()[0]?.focus();
+    const focusFirst = () => (focusable()[0] || entry.panel).focus();
+    focusFirst();
     const keyboard = (event: KeyboardEvent) => {
+      if (modalStack.at(-1) !== entry) return;
       if (event.key === "Escape") {
         event.preventDefault();
         close.current();
@@ -253,7 +322,10 @@ export function Modal({
         const items = focusable();
         const first = items[0];
         const last = items.at(-1);
-        if (event.shiftKey && document.activeElement === first) {
+        if (!first || !entry.panel.contains(document.activeElement)) {
+          event.preventDefault();
+          focusFirst();
+        } else if (event.shiftKey && document.activeElement === first) {
           event.preventDefault();
           last?.focus();
         } else if (!event.shiftKey && document.activeElement === last) {
@@ -265,18 +337,33 @@ export function Modal({
     document.addEventListener("keydown", keyboard);
     return () => {
       document.removeEventListener("keydown", keyboard);
-      document.body.style.overflow = overflow;
-      previous?.focus();
+      const wasTop = modalStack.at(-1) === entry;
+      modalStack.splice(modalStack.indexOf(entry), 1);
+      syncModals();
+      if (!modalStack.length) document.body.style.overflow = modalOverflow;
+      if (wasTop) {
+        if (previous?.isConnected && !previous.closest("[inert]"))
+          previous.focus();
+        else modalStack.at(-1)?.panel.focus();
+      }
     };
-  }, []);
-  return (
-    <div className="co-modal-backdrop" onClick={onClose}>
+  }, [portalTarget]);
+  if (!portalTarget) return null;
+  return createPortal(
+    <div
+      ref={backdrop}
+      className="co-app co-modal-backdrop"
+      onClick={() => {
+        if (modalStack.at(-1)?.panel === dialog.current) onClose();
+      }}
+    >
       <section
         ref={dialog}
         className={`co-modal ${className}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="co-panel-head">
@@ -292,7 +379,8 @@ export function Modal({
         </div>
         {children}
       </section>
-    </div>
+    </div>,
+    portalTarget,
   );
 }
 export function PrintButton({
@@ -327,5 +415,67 @@ export function Download({
     >
       {label}
     </a>
+  );
+}
+
+// Keep typed searches responsive, while the URL remains the source for paging and
+// back/forward navigation. Only the settled query reaches the database loader.
+export function useAdminSearch() {
+  const [params, setParams] = useSearchParams();
+  const urlQuery = params.get("q") || "";
+  const [query, setQuery] = useState(urlQuery);
+  useEffect(() => setQuery(urlQuery), [urlQuery]);
+  useEffect(() => {
+    if (query === urlQuery) return;
+    const timer = window.setTimeout(
+      () =>
+        setParams(
+          (current) => {
+            current.set("q", query);
+            current.delete("page");
+            return current;
+          },
+          { replace: true },
+        ),
+      300,
+    );
+    return () => window.clearTimeout(timer);
+  }, [query, urlQuery, setParams]);
+  return { params, setParams, query, setQuery };
+}
+
+export function HistoryPagination({
+  pagination,
+  label = "History pagination",
+}: {
+  pagination: { page: number; pageSize: number; total: number };
+  label?: string;
+}) {
+  const location = useLocation();
+  if (pagination.total <= pagination.pageSize && pagination.page <= 1)
+    return null;
+  const pageUrl = (page: number) => {
+    const search = new URLSearchParams(location.search);
+    search.set("page", String(page));
+    return `${location.pathname}?${search}`;
+  };
+  return (
+    <nav className="co-toolbar" aria-label={label}>
+      <span>
+        Page {pagination.page} of{" "}
+        {Math.max(1, Math.ceil(pagination.total / pagination.pageSize))} ·{" "}
+        {pagination.total} records
+      </span>
+      {pagination.page > 1 && (
+        <Link className="co-button" to={pageUrl(pagination.page - 1)}>
+          Previous
+        </Link>
+      )}
+      {pagination.page * pagination.pageSize < pagination.total && (
+        <Link className="co-button" to={pageUrl(pagination.page + 1)}>
+          Next
+        </Link>
+      )}
+    </nav>
   );
 }

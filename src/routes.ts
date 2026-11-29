@@ -3,6 +3,7 @@ import { type RouteConfig, index, layout, route } from "@react-router/dev/routes
 export default [
   route("admin/export", "routes/admin-export.tsx"),
   route("admin/media", "routes/admin-media.tsx"),
+  route("admin/financial-metrics", "routes/admin-financial-metrics.tsx"),
   route("admin/*", "routes/admin.tsx"),
   index("routes/home.tsx"),
   // The shop and every category are one page: the layout keeps it on screen while the category changes.

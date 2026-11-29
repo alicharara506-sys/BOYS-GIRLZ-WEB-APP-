@@ -1,25 +1,8 @@
 import "dotenv/config";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { Client } from "pg";
-const url = process.env.DATABASE_URL;
-if (!url || !/(?:\.supabase\.co|\.supabase\.com)$/.test(new URL(url).hostname))
-  throw new Error(
-    "Set DATABASE_URL to this Supabase project’s direct or session-pooler connection in .env.",
-  );
-const connection = new URL(url);
-// Preserve explicit CA verification even when a copied URL includes sslmode.
-for (const key of ["sslmode", "sslcert", "sslkey", "sslrootcert"])
-  connection.searchParams.delete(key);
-const db = new Client({
-  connectionString: connection.toString(),
-  ssl: {
-    ca: await readFile(
-      new URL("../supabase/certs/prod-ca-2021.crt", import.meta.url),
-      "utf8",
-    ),
-    rejectUnauthorized: true,
-  },
-});
+import { supabaseDatabaseConfig } from "./supabase-connection.mjs";
+const db = new Client(supabaseDatabaseConfig());
 await db.connect();
 try {
   await db.query(
@@ -28,12 +11,8 @@ try {
   await db.query(
     "REVOKE ALL ON public.bng_migrations FROM anon, authenticated",
   );
-  for (const file of [
-    "202611040001_shared_shop.sql",
-    "202611040002_access_and_storage.sql",
-    "202611140001_product_colors.sql",
-    "202611150001_category_details.sql",
-  ]) {
+  const migrationDirectory = new URL("../supabase/migrations/", import.meta.url);
+  for (const file of (await readdir(migrationDirectory)).filter((file) => /^\d{12}_[a-z0-9_]+\.sql$/.test(file)).sort()) {
     if (
       (
         await db.query("SELECT 1 FROM public.bng_migrations WHERE name=$1", [

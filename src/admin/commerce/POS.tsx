@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   Camera,
@@ -13,8 +13,12 @@ import {
   Trash2,
 } from "lucide-react";
 import type { CommerceSnapshot } from "../../server/commerce/queries.server";
-import { Badge, Empty, Feedback, Modal, usd, useCommand } from "./ui";
+import { Badge, Empty, Feedback, HistoryPagination, Modal, usd, useCommand } from "./ui";
 import { finalPrice } from "../../domain/pricing";
+import { offersVariant, saleQuantityLimit } from "../../domain/saleAvailability";
+import { normalizeVariantCode } from "../../domain/variantCodes";
+import { deliveryFeeCents } from "../../domain/delivery";
+import type { OwnerSaleQuote } from "../../server/commerce/adapters.server";
 import { InlineSelect } from "./InlineSelect";
 import { CameraScanner, type ScanResult } from "./CameraScanner";
 type CartLine = {
@@ -28,6 +32,7 @@ type CartLine = {
   discount: number;
 };
 type Product = CommerceSnapshot["products"][number];
+type PosVariant = Product["variants"][number] & { product: Product };
 type Pay = { method: string; amount: number; reference: string };
 export default function POS({ data }: { data: CommerceSnapshot }) {
   const [params] = useSearchParams();
@@ -36,6 +41,7 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
   const [quickShop, setQuickShop] = useState(data.shops[0]?.id || "");
   const [quickCategory, setQuickCategory] = useState("");
   const [query, setQuery] = useState("");
+  const [scanError, setScanError] = useState("");
   const [category, setCategory] = useState("All");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [selected, setSelected] = useState<Product | null>(null);
@@ -57,24 +63,41 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
   const cmd = useCommand();
   const park = useCommand();
   const resume = useCommand();
+  const quoteCommand = useCommand();
+  const [reviewed, setReviewed] = useState<{ quote: OwnerSaleQuote; input: string } | null>(null);
+  const [onlineReview, setOnlineReview] = useState(false);
+  const quoteRequest = useRef({ input: "", prepaid: false });
+  const quoteSeen = useRef<unknown>(null);
+  const changedQuoteSeen = useRef<unknown>(null);
+  const placementInput = useRef("");
   const seen = useRef<unknown>(null);
   const parkedSeen = useRef<unknown>(null);
-  const variants = data.products.flatMap((p) =>
-    p.variants.map((v) => ({
-      ...v,
-      product: {
+  const { byId, byCode } = useMemo(() => {
+    const byId = new Map<string, PosVariant>();
+    const byCode = new Map<string, PosVariant | null>();
+    for (const p of data.products) {
+      const product = {
         ...p,
         price: finalPrice(p.price, p),
         onlinePrice: finalPrice(p.onlinePrice, p),
-      },
-    })),
-  );
+      };
+      for (const v of p.variants) {
+        if (!v.active || p.archived) continue;
+        const variant = { ...v, product };
+        byId.set(v.id, variant);
+        byCode.set(normalizeVariantCode(v.sku), variant);
+        byCode.set(normalizeVariantCode(v.barcode), variant);
+      }
+    }
+    for (const code of data.conflictingCodes) byCode.set(code, null);
+    return { byId, byCode };
+  }, [data.products, data.conflictingCodes]);
   const customer = data.customers.find((c) => c.id === customerId);
   const lines = cart
     .map((l) => ({
       ...l,
       variant:
-        variants.find((v) => v.id === l.variantId) ||
+        byId.get(l.variantId) ||
         (l.isQuickSale
           ? {
               id: l.variantId,
@@ -115,9 +138,8 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
     points * data.settings.pointValue +
     promoValue;
   const net = Math.max(0, subtotal - totalDiscount);
-  const shipping =
-    online && net < data.settings.freeShipping ? data.settings.shipping : 0;
-  const total = net + shipping;
+  const estimatedShipping = online && lines.length ? deliveryFeeCents(net, data.settings) : 0;
+  const estimatedTotal = net + estimatedShipping;
   const paid = payments.reduce((s, p) => s + p.amount, 0);
   const cashPayment = payments
     .filter((p) => p.method === "cash")
@@ -128,6 +150,8 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
       setLastSale(cmd.data.result as { id: string; number: number });
       setCart([]);
       setCheckout(false);
+      setOnlineReview(false);
+      setReviewed(null);
       setDiscount(0);
       setPoints(0);
       setPromo("");
@@ -146,31 +170,46 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
       setKey(crypto.randomUUID());
     }
   }, [park.data]);
-  const add = (variantId: string) => {
-    const variant = variants.find((v) => v.id === variantId);
-    if (!variant) return;
+  const quantityLimit = (variantId: string, quickSale?: boolean) => {
+    const variant = byId.get(variantId);
+    if (!variant) return quickSale && !online ? saleQuantityLimit(0, false) : 0;
+    return offersVariant(variant.product, variant.color, online)
+      ? saleQuantityLimit(variant.stock, online)
+      : 0;
+  };
+  const add = (variantId: string): ScanResult => {
+    const line = cart.find((item) => item.variantId === variantId);
+    const variant = byId.get(variantId);
+    const limit = quantityLimit(variantId, line?.isQuickSale);
+    if (!limit) {
+      if (online && variant && offersVariant(variant.product, variant.color, true))
+        return { ok: false, label: "This variant is out of stock online." };
+      return { ok: false, label: "This variant is unavailable for this sale." };
+    }
+    if ((line?.quantity ?? 0) >= limit)
+      return { ok: false, label: `The sale already contains the maximum of ${limit} units for this item.` };
     setCart((old) => {
       const exists = old.find((l) => l.variantId === variantId);
       return exists
         ? old.map((l) =>
-            l.variantId === variantId ? { ...l, quantity: l.quantity + 1 } : l,
+            l.variantId === variantId ? { ...l, quantity: Math.min(limit, l.quantity + 1) } : l,
           )
         : [...old, { variantId, quantity: 1, discount: 0 }];
     });
+    const label = variant ? `${variant.product.name} · ${variant.size} · ${variant.color}` : line?.name || "Unlisted item";
+    return { ok: true, label };
   };
   const [scanning, setScanning] = useState(false);
-  // A label scanned by the camera: the same match as typing the code and pressing Enter.
   const scanned = (code: string): ScanResult => {
-    const wanted = code.trim().toLowerCase();
-    const variant = variants.find((v) => !v.product.archived && (v.barcode.toLowerCase() === wanted || v.sku.toLowerCase() === wanted));
+    const variant = byCode.get(normalizeVariantCode(code));
+    if (variant === null) return { ok: false, label: `Multiple variants use ${code}. Choose the size and color manually.` };
     if (!variant) return { ok: false, label: `No item with code ${code}` };
-    add(variant.id);
-    return { ok: true, label: `${variant.product.name} · ${variant.size} · ${variant.color}` };
+    return add(variant.id);
   };
-  const visible = data.products.filter(
+  const catalog = data.products.filter((p) =>
+    !p.archived && (!online || p.variants.some((v) => v.active && offersVariant(p, v.color, true))));
+  const visible = catalog.filter(
     (p) =>
-      !p.archived &&
-      (online ? p.visibility === "website_and_pos" : true) &&
       (category === "All" || p.category === category) &&
       (!query ||
         `${p.name} ${p.brand} ${p.variants.map((v) => `${v.sku} ${v.barcode}`).join(" ")}`
@@ -207,11 +246,42 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
     address: customer?.address || "",
     phone: customer?.phone || "",
   });
-  const begin = () => {
-    setPayments([{ method: "cash", amount: total, reference: "" }]);
-    setCash(total);
+  const selectionKey = JSON.stringify({ ...sale(), payments: [], cashTendered: 0, note: "" });
+  const quote = reviewed?.input === selectionKey ? reviewed.quote : null;
+  const total = quote?.totalCents ?? estimatedTotal;
+  const shipping = quote?.shippingCents ?? estimatedShipping;
+  const begin = (amount = total) => {
+    setPayments([{ method: "cash", amount, reference: "" }]);
+    setCash(amount);
     setCheckout(true);
   };
+  const requestQuote = (prepaid: boolean) => {
+    if (quoteCommand.busy || cmd.busy) return;
+    if (quoteCommand.run("sale-quote", sale()))
+      quoteRequest.current = { input: selectionKey, prepaid };
+  };
+  const complete = () => {
+    if (online && !quote) return;
+    placementInput.current = selectionKey;
+    cmd.run("sale", { ...sale(), ...(online && quote ? { quoteToken: quote.token } : {}) });
+  };
+  useEffect(() => {
+    const reply = quoteCommand.data?.result?.quote;
+    if (quoteCommand.busy || !reply || quoteSeen.current === quoteCommand.data) return;
+    quoteSeen.current = quoteCommand.data;
+    if (quoteRequest.current.input !== selectionKey) return;
+    setReviewed({ quote: reply, input: selectionKey });
+    if (quoteRequest.current.prepaid) begin(reply.totalCents);
+    else setOnlineReview(true);
+  }, [quoteCommand.data, quoteCommand.busy, selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!cmd.data?.quote || changedQuoteSeen.current === cmd.data) return;
+    changedQuoteSeen.current = cmd.data;
+    if (placementInput.current !== selectionKey) return;
+    setReviewed({ quote: cmd.data.quote, input: selectionKey });
+    setCheckout(false);
+    setOnlineReview(true);
+  }, [cmd.data, selectionKey]);
   return (
     <>
       <div className="co-page-head">
@@ -261,39 +331,48 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
               aria-label="Search products or scan barcode"
               placeholder="Search a product or scan a barcode…"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => { setQuery(e.target.value); setScanError(""); }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (e.key === "Enter" && query.trim()) {
                   e.preventDefault();
-                  const variant = variants.find(
-                    (v) => v.barcode === query.trim() || v.sku === query.trim(),
-                  );
-                  if (variant) {
-                    add(variant.id);
-                    setQuery("");
-                  }
+                  const result = scanned(query);
+                  setScanError(result.ok ? "" : result.label);
+                  if (result.ok) setQuery("");
+                  else e.currentTarget.select();
                 }
               }}
             />
-            <button type="button" className="co-scan-button" onClick={() => setScanning(true)} aria-label="Scan a label with the camera" title="Scan with camera">
+            <button
+              type="button"
+              className="co-scan-button"
+              onClick={() => { setScanError(""); setScanning(true); }}
+              aria-label="Scan a label with the camera"
+              title="Scan with camera"
+            >
               <Camera size={20} />
               <span>Scan</span>
             </button>
           </div>
-          {scanning && <CameraScanner onCode={scanned} onClose={() => setScanning(false)} />}
+          {scanError && <p className="co-alert error" role="alert">{scanError}</p>}
+          {scanning && (
+            <CameraScanner
+              onCode={scanned}
+              onClose={() => setScanning(false)}
+            />
+          )}
           <div className="co-tabs">
-            {/* Only categories with products on sale; archived test products don't add tabs. */}
-            {["All", ...new Set(data.products.filter((p) => !p.archived).map((p) => p.category))].map(
-              (c) => (
-                <button
-                  key={c}
-                  className={category === c ? "active" : ""}
-                  onClick={() => setCategory(c)}
-                >
-                  {c}
-                </button>
-              ),
-            )}
+            {[
+              "All",
+              ...new Set(catalog.map((p) => p.category)),
+            ].map((c) => (
+              <button
+                key={c}
+                className={category === c ? "active" : ""}
+                onClick={() => setCategory(c)}
+              >
+                {c}
+              </button>
+            ))}
           </div>
           <div className="co-pos-grid">
             {visible.map((p) => (
@@ -399,7 +478,7 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
                   <span>{l.quantity}</span>
                   <button
                     aria-label="Increase quantity"
-
+                    disabled={l.quantity >= quantityLimit(l.variantId, l.isQuickSale)}
                     onClick={() => add(l.variantId)}
                   >
                     <Plus size={14} />
@@ -468,11 +547,11 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
             <dl className="co-totals">
               <div>
                 <dt>Subtotal</dt>
-                <dd>{usd(subtotal)}</dd>
+                <dd>{usd(quote?.subtotalCents ?? subtotal)}</dd>
               </div>
               <div>
                 <dt>Discounts</dt>
-                <dd>−{usd(totalDiscount)}</dd>
+                <dd>−{usd(quote?.discountCents ?? totalDiscount)}</dd>
               </div>
               <div>
                 <dt>Tax</dt>
@@ -485,28 +564,29 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
                 </div>
               )}
               <div className="total">
-                <dt>Total</dt>
+                <dt>{online && !quote ? "Estimated total" : "Total"}</dt>
                 <dd>{usd(total)}</dd>
               </div>
             </dl>
             <button
               className="co-button primary co-pay-button"
-              disabled={!cart.length || cmd.busy}
-              onClick={online ? () => cmd.run("sale", sale()) : begin}
+              disabled={!cart.length || cmd.busy || quoteCommand.busy}
+              onClick={online ? () => requestQuote(false) : () => begin()}
             >
-              {online ? "Create online order" : `Charge ${usd(total)}`}
+              {online ? "Review online order" : `Charge ${usd(total)}`}
               <ChevronRight size={18} />
             </button>
             {online && (
               <button
                 className="co-button co-pay-button"
-                disabled={!cart.length || cmd.busy}
-                onClick={begin}
+                disabled={!cart.length || cmd.busy || quoteCommand.busy}
+                onClick={() => requestQuote(true)}
               >
                 Record prepaid order
               </button>
             )}
             <Feedback data={cmd.data} />
+            <Feedback data={quoteCommand.data} />
             <div className="co-pos-secondary">
               <button
                 disabled={!cart.length || park.busy}
@@ -628,11 +708,11 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
         <Modal title={selected.name} onClose={() => setSelected(null)}>
           <p>Choose an age size and color.</p>
           <div className="co-variant-options">
-            {selected.variants.map((v) => (
+            {selected.variants.filter((v) => v.active && offersVariant(selected, v.color, online)).map((v) => (
               <button
                 key={v.id}
                 className="co-variant-option"
-
+                disabled={(cart.find((l) => l.variantId === v.id)?.quantity ?? 0) >= quantityLimit(v.id)}
                 onClick={() => {
                   add(v.id);
                   setSelected(null);
@@ -642,12 +722,31 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
                 <span>{v.color}</span>
                 <small>
                   {v.stock <= 0
-                    ? "Out of stock — selling allowed"
+                    ? online ? "Out of stock" : "Out of stock — selling allowed"
                     : `${v.stock} in stock`}
                 </small>
               </button>
             ))}
           </div>
+        </Modal>
+      )}
+      {onlineReview && quote && (
+        <Modal title="Review online order" onClose={() => setOnlineReview(false)}>
+          <Feedback data={cmd.data} />
+          <p>Prices, discounts and delivery are confirmed by the shop. Availability is checked again when you save.</p>
+          {quote.items.map((item) => <p key={item.variantId}>
+            {item.name} × {item.quantity} · {usd(item.netCents)}
+          </p>)}
+          <dl className="co-totals">
+            <div><dt>Subtotal</dt><dd>{usd(quote.subtotalCents)}</dd></div>
+            <div><dt>Discounts</dt><dd>−{usd(quote.discountCents)}</dd></div>
+            <div><dt>Delivery</dt><dd>{usd(quote.shippingCents)}</dd></div>
+            <div className="total"><dt>Total</dt><dd>{usd(quote.totalCents)}</dd></div>
+          </dl>
+          <button className="co-button primary" disabled={cmd.busy} onClick={() => {
+            if (quoteRequest.current.prepaid) { setOnlineReview(false); begin(quote.totalCents); }
+            else complete();
+          }}>{quoteRequest.current.prepaid ? "Review payment for this total" : "Create online order"}</button>
         </Modal>
       )}
       {checkout && (
@@ -774,10 +873,11 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
             className="co-button primary co-pay-button"
             disabled={
               cmd.busy ||
+              (online && !quote) ||
               paid !== total ||
               (cashPayment > 0 && cashTendered < cashPayment)
             }
-            onClick={() => cmd.run("sale", sale())}
+            onClick={complete}
           >
             <Wallet size={18} />
             {cmd.busy ? "Saving sale…" : "Complete sale"}
@@ -823,6 +923,10 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
             </div>
           ))}
           {!data.parked.length && <Empty>No parked sales.</Empty>}
+          <HistoryPagination
+            pagination={data.pagination}
+            label="Parked sales pagination"
+          />
         </Modal>
       )}
     </>

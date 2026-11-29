@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { businessDate } from "../../domain/businessDate";
 import { Form } from "react-router";
 import { Plus } from "lucide-react";
 import type { CommerceSnapshot } from "../../server/commerce/queries.server";
@@ -64,16 +65,7 @@ export function Suppliers({ data }: Props) {
                       {s.phone}
                       <small>{s.email}</small>
                     </td>
-                    <td>
-                      {usd(
-                        data.purchases
-                          .filter(
-                            (p) =>
-                              p.supplierId === s.id && p.status === "received",
-                          )
-                          .reduce((sum, p) => sum + p.total - p.paid, 0),
-                      )}
-                    </td>
+                    <td>{usd(s.outstanding)}</td>
                     <td>
                       <button
                         className="co-text-link"
@@ -158,6 +150,10 @@ export function Purchases({ data }: Props) {
         <Panel title="New purchase order">
           <CommandForm
             intent="purchase"
+            onSaved={(form) => {
+              form.reset();
+              setLines([{ variantId: "", quantity: 1, cost: 0 }]);
+            }}
             build={(f) => ({
               supplierId: str(f, "supplierId"),
               invoiceNumber: str(f, "invoiceNumber"),
@@ -184,7 +180,7 @@ export function Purchases({ data }: Props) {
                 name="dueDate"
                 type="date"
                 required
-                value={new Date().toISOString().slice(0, 10)}
+                value={businessDate()}
               />
             </div>
             {lines.map((line, i) => (
@@ -378,7 +374,7 @@ export function Purchases({ data }: Props) {
   );
 }
 export function CashDrawer({ data }: Props) {
-  const active = data.drawers.find((d) => !d.closedAt);
+  const active = data.activeDrawer;
   const expected = active
     ? active.opening +
       active.payments.reduce((s, p) => s + p.amount, 0) +
@@ -517,24 +513,23 @@ export function CashDrawer({ data }: Props) {
               </tr>
             </thead>
             <tbody>
-              {data.drawers
-                .filter((d) => d.closedAt)
-                .map((d) => (
-                  <tr key={d.id}>
-                    <td>{new Date(d.closedAt!).toLocaleString()}</td>
-                    <td>{usd(d.opening)}</td>
-                    <td>{usd(d.expected || 0)}</td>
-                    <td>{usd(d.counted || 0)}</td>
-                    <td>
-                      <Badge tone={d.variance ? "amber" : "green"}>
-                        {usd(d.variance || 0)}
-                      </Badge>
-                    </td>
-                    <td>{d.note}</td>
-                  </tr>
-                ))}
+              {data.drawers.map((d) => (
+                <tr key={d.id}>
+                  <td>{new Date(d.closedAt!).toLocaleString()}</td>
+                  <td>{usd(d.opening)}</td>
+                  <td>{usd(d.expected || 0)}</td>
+                  <td>{usd(d.counted || 0)}</td>
+                  <td>
+                    <Badge tone={d.variance ? "amber" : "green"}>
+                      {usd(d.variance || 0)}
+                    </Badge>
+                  </td>
+                  <td>{d.note}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
+          {!data.drawers.length && <Empty>No saved Z-reports yet.</Empty>}
         </div>
       </Panel>
     </>
@@ -565,6 +560,7 @@ export function Accounting({ data }: Props) {
         <Panel title="Record an expense">
           <CommandForm
             intent="expense"
+            onSaved={(form) => form.reset()}
             label="Save expense & journal"
             build={(f) => ({
               category: str(f, "category"),
@@ -605,7 +601,7 @@ export function Accounting({ data }: Props) {
                 label="Expense date"
                 type="date"
                 required
-                value={new Date().toISOString().slice(0, 10)}
+                value={businessDate()}
               />
             </div>
             <Field name="note" label="Description / reference" required />
@@ -670,7 +666,7 @@ export function Accounting({ data }: Props) {
         subtitle={`${data.report.from} — ${data.report.to}`}
       >
         <div className="co-journals">
-          {data.journals.slice(0, 40).map((j) => (
+          {data.journals.map((j) => (
             <details key={j.id}>
               <summary>
                 <strong>{j.memo}</strong>
@@ -1176,7 +1172,11 @@ export function ShopSettings({ data }: Props) {
                 step="0.01"
                 value={s.freeShipping / 100}
               />
-              <input type="hidden" name="pointsPerDollar" value={s.pointsPerDollar} />
+              <input
+                type="hidden"
+                name="pointsPerDollar"
+                value={s.pointsPerDollar}
+              />
               <input type="hidden" name="pointValue" value={s.pointValue} />
               <Field
                 name="returnDays"

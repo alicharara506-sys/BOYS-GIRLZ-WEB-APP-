@@ -2,12 +2,13 @@ import "dotenv/config";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { publicSupabase } from "../src/server/supabase.server";
+import { enforceLocalTestEnvironment } from "../scripts/test-environment.mjs";
+import { publicSupabase, storageSupabase } from "../src/server/supabase.server";
 import { db } from "../src/server/commerce/db.server";
 import { saveCommerceProduct } from "../src/server/commerce/operations.server";
 import { createSale } from "../src/server/commerce/sales.server";
 import { financials } from "../src/domain/financials";
-const ready = process.env.BNG_TEST_SUPABASE === "1";
+const ready = enforceLocalTestEnvironment();
 after(async () => {
   if (ready) await db.$disconnect();
 });
@@ -19,7 +20,11 @@ test(
       data: { name: `Verification ${randomUUID()}` },
     });
     const category = await db.category.create({
-      data: { name: "Verification", shopId: shop.id },
+      data: {
+        name: "Verification",
+        slug: `verification-${randomUUID()}`,
+        shopId: shop.id,
+      },
     });
     const fields = {
       name: "Verification product",
@@ -90,11 +95,17 @@ test(
       1,
     );
     const value = financials(
-      [{ ...sale, createdAt: sale.createdAt.toISOString() }],
-      [],
-      [],
-      "2000-01-01",
-      "2099-12-31",
+      journal.lines.map((line) => ({
+        code: line.accountId,
+        type: line.accountId.startsWith("4")
+          ? "income"
+          : line.accountId.startsWith("5")
+            ? "expense"
+            : "asset",
+        debit: line.debit,
+        credit: line.credit,
+      })),
+      0,
     );
     assert.equal(value.Sales, 1000);
     assert.equal(value.COGS, 300);
@@ -103,6 +114,133 @@ test(
       where: { id: product.id },
       data: { archived: true },
     });
+  },
+);
+
+test(
+  "live Supabase: authenticated non-owner cannot read or mutate private commerce or upload images",
+  { skip: !ready },
+  async () => {
+    const service = storageSupabase();
+    const nonOwner = publicSupabase();
+    const unique = randomUUID();
+    const email = `non-owner-${unique}@boys-girlz.local`;
+    const password = randomUUID();
+    const filename = `verification/non-owner-${unique}.png`;
+    const insertedId = randomUUID();
+    let userId: string | undefined;
+    let liabilityId: string | undefined;
+    let storedImage = false;
+    try {
+      const created = await service.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+      });
+      userId = created.data.user?.id;
+      assert.ifError(created.error);
+      assert.ok(userId);
+      assert.equal(await db.owner.count({ where: { id: userId } }), 0);
+      const login = await nonOwner.auth.signInWithPassword({ email, password });
+      assert.ifError(login.error);
+      assert.equal(login.data.user?.id, userId);
+      assert.ok(
+        login.data.session,
+        "the checks must run as an authenticated user",
+      );
+      const ownership = await nonOwner.rpc("is_shop_owner");
+      assert.ifError(ownership.error);
+      assert.equal(ownership.data, false);
+      const fixture = await db.liability.create({
+        data: {
+          creditor: `Non-owner test ${unique}`,
+          amount: 100,
+          note: "Disposable RLS test",
+        },
+      });
+      liabilityId = fixture.id;
+      const privateRows = await nonOwner
+        .from("liabilities")
+        .select("id,amount_cents")
+        .eq("id", fixture.id);
+      assert.ifError(privateRows.error);
+      assert.deepEqual(
+        privateRows.data,
+        [],
+        "RLS must hide an existing private row",
+      );
+      const changed = await nonOwner
+        .from("liabilities")
+        .update({ amount_cents: 999 })
+        .eq("id", fixture.id)
+        .select("id");
+      assert.ifError(changed.error);
+      assert.deepEqual(changed.data, []);
+      assert.equal(
+        (await db.liability.findUniqueOrThrow({ where: { id: fixture.id } }))
+          .amount,
+        100,
+      );
+      const inserted = await nonOwner.from("liabilities").insert({
+        id: insertedId,
+        creditor: `Denied non-owner ${unique}`,
+        amount_cents: 100,
+      });
+      assert.equal(
+        inserted.error?.code,
+        "42501",
+        "RLS must reject creating a private record",
+      );
+      assert.equal(await db.liability.count({ where: { id: insertedId } }), 0);
+      const escalation = await nonOwner.from("owners").insert({ id: userId });
+      assert.equal(
+        escalation.error?.code,
+        "42501",
+        "a user cannot grant themselves ownership",
+      );
+      const bytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/iF0AAAAASUVORK5CYII=",
+        "base64",
+      );
+      const upload = await nonOwner.storage
+        .from("product-images")
+        .upload(filename, bytes, { contentType: "image/png" });
+      storedImage = !upload.error;
+      assert.ok(
+        upload.error,
+        "authenticated non-owners must not upload product photos",
+      );
+    } finally {
+      // Every cleanup target was generated by this test. The local guard runs before
+      // any client, and no existing owner, customer or stored image is touched.
+      const cleanup = await Promise.allSettled([
+        nonOwner.auth.signOut().then((result) => assert.ifError(result.error)),
+        ...(userId
+          ? [
+              service.auth.admin
+                .deleteUser(userId)
+                .then((result) => assert.ifError(result.error)),
+            ]
+          : []),
+        ...(liabilityId
+          ? [db.liability.delete({ where: { id: liabilityId } })]
+          : []),
+        db.liability.deleteMany({ where: { id: insertedId } }),
+        ...(storedImage
+          ? [
+              service.storage
+                .from("product-images")
+                .remove([filename])
+                .then((result) => assert.ifError(result.error)),
+            ]
+          : []),
+      ]);
+      assert.deepEqual(
+        cleanup.filter((result) => result.status === "rejected"),
+        [],
+        "all disposable non-owner test resources must be cleaned up",
+      );
+    }
   },
 );
 

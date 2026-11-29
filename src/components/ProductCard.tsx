@@ -1,10 +1,12 @@
-import { useState, type CSSProperties, type PointerEvent } from "react";
+import { useEffect, useId, useState, type CSSProperties, type PointerEvent } from "react";
 import { Link } from "./LocalizedLink";
 import { Heart, Plus } from "lucide-react";
 import { colorHex, money, type Product } from "../data/products";
 import { useStore } from "../state/Store";
 import { useLocale } from "../i18n/Locale";
-import { colorAvailable, colorDetails, colorImages, colorSizes, defaultColor } from "../domain/productColors";
+import { colorAvailable, colorDetails, colorImages, colorSizes, defaultColor, isLocalProductImageUrl } from "../domain/productColors";
+import { canAddToCart, reconcileSelection } from "../state/storeCore";
+import { useReducedMotion } from "../hooks/useExperience";
 export function ProductImage({
   product,
   className = "",
@@ -17,10 +19,12 @@ export function ProductImage({
   priority?: boolean;
 }) {
   const { t } = useLocale();
-  const imageUrl = product.imageUrl && (/^\/(?:media|assets)\/[a-zA-Z0-9_./-]+$/.test(product.imageUrl) || /^https:\/\//i.test(product.imageUrl))
-    ? product.imageUrl
-    : "";
-  if (imageUrl) return <img
+  const imageUrl = product.imageUrl;
+  if (imageUrl && (
+    /^\/(?:media|assets)\/[a-zA-Z0-9_./-]+$/.test(imageUrl) ||
+    /^https:\/\//i.test(imageUrl) ||
+    isLocalProductImageUrl(imageUrl)
+  )) return <img
     src={imageUrl}
     alt={t(product.name)}
     width="800"
@@ -111,20 +115,22 @@ function settle(event: PointerEvent<HTMLElement>) {
 export default function ProductCard({ product, showRange = false }: { product: Product; showRange?: boolean }) {
   const { language, t } = useLocale();
   const [quickOpen, setQuickOpen] = useState(false);
+  const optionId = useId();
+  const reduceMotion = useReducedMotion();
   // One card per product: it shows the chosen color's cover photo and swatches for every color.
-  const [color, setColor] = useState(defaultColor(product));
-  const [size, setSize] = useState(() => colorSizes(product, defaultColor(product))[0] || "");
+  const [selection, setSelection] = useState(() => reconcileSelection(product, { color: defaultColor(product), size: "" }));
+  const { color, size } = selection;
+  useEffect(() => { setSelection((current) => reconcileSelection(product, current)); }, [product]);
   // Quick add offers only the sizes the chosen color comes in.
   const sizesInColor = colorSizes(product, color);
   const chooseColor = (next: string) => {
-    setColor(next);
     const nextSizes = colorSizes(product, next);
-    if (!nextSizes.includes(size)) setSize(nextSizes[0] || "");
+    setSelection({ color: next, size: nextSizes.includes(size) ? size : nextSizes[0] || "" });
   };
   const hexOf = (option: string) => colorDetails(product, option)?.hex || colorHex[option];
   const cover = { ...product, imageUrl: colorImages(product, color)[0] || product.imageUrl };
   const { add } = useStore();
-  const unavailable = !colorAvailable(product, color) || product.available === false || (product.productType === "shoes" && product.sizes.length === 0);
+  const unavailable = !canAddToCart(product, size, color) || (product.productType === "shoes" && product.sizes.length === 0);
   const unavailableLabel = !colorAvailable(product, color)
     ? language === "ar" ? "هذا اللون غير متوفر" : "Color out of stock"
     : product.available === false
@@ -132,7 +138,7 @@ export default function ProductCard({ product, showRange = false }: { product: P
       : t("Sizes coming soon");
   return (
     <article className={`product-card pc ${quickOpen ? "pc-open" : ""}`} style={{ "--pc-glow": colorHex[color] || "#f3c6d6" } as CSSProperties}>
-      <div className="pc-tilt" onPointerDown={follow} onPointerMove={follow} onPointerUp={release} onPointerCancel={settle} onPointerLeave={settle}>
+      <div className="pc-tilt" onPointerDown={reduceMotion ? undefined : follow} onPointerMove={reduceMotion ? undefined : follow} onPointerUp={release} onPointerCancel={settle} onPointerLeave={settle}>
         <span className="pc-light" aria-hidden="true" />
         <span className="pc-edge" aria-hidden="true" />
         <div className="pc-media">
@@ -150,25 +156,24 @@ export default function ProductCard({ product, showRange = false }: { product: P
           <div className="pc-quick">
             {quickOpen && <div className="pc-quick-options">
               {product.sizes.length > 0 && <div className="pc-field">
-                <span className="pc-field-label" id={`${product.id}-size`}>{t("Size")} <b>{t(size)}</b></span>
-                <div className="pc-chips" role="radiogroup" aria-labelledby={`${product.id}-size`}>
-                  {sizesInColor.map((option) => <button key={option} type="button" role="radio" aria-checked={size === option}
+                <span className="pc-field-label" id={`${optionId}-size`}>{t("Size")} <b>{t(size)}</b></span>
+                <div className="pc-chips" role="group" aria-labelledby={`${optionId}-size`}>
+                  {sizesInColor.map((option) => <button key={option} type="button" aria-pressed={size === option}
                     className={size === option ? "active" : ""} onClick={(event) => {
-                      setSize(option);
-                      event.currentTarget.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+                      setSelection((current) => ({ ...current, size: option }));
+                      event.currentTarget.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "nearest", inline: "center" });
                     }}>{t(option)}</button>)}
                 </div>
               </div>}
               {product.colors.length > 1 && <div className="pc-field">
-                <span className="pc-field-label" id={`${product.id}-color`}>{t("Color")} <b>{t(color)}</b></span>
-                <div className="pc-swatches" role="radiogroup" aria-labelledby={`${product.id}-color`}>
-                  {product.colors.map((option) => <button key={option} type="button" role="radio" aria-checked={color === option} aria-label={t(option)}
+                <span className="pc-field-label" id={`${optionId}-color`}>{t("Color")} <b>{t(color)}</b></span>
+                <div className="pc-swatches" role="group" aria-labelledby={`${optionId}-color`}>
+                  {product.colors.map((option) => <button key={option} type="button" aria-pressed={color === option} aria-label={t(option)}
                     className={color === option ? "active" : ""} style={{ "--swatch": hexOf(option) } as CSSProperties} onClick={() => chooseColor(option)} />)}
                 </div>
               </div>}
               <button type="button" className="pc-add" disabled={unavailable} onClick={(event) => {
-                add(product, size, color, 1, event.currentTarget);
-                setQuickOpen(false);
+                if (add(product, size, color, 1, event.currentTarget)) setQuickOpen(false);
               }}>{unavailable ? unavailableLabel : t("Add to bag")} <Plus size={15} /></button>
             </div>}
             <button className="pc-quick-button" type="button" aria-expanded={quickOpen} onClick={() => setQuickOpen((open) => !open)}>

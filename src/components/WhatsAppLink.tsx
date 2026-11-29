@@ -26,14 +26,12 @@ export default function WhatsAppLink({
   </a>;
 }
 
-// A round button in WhatsApp's own green, fixed to the corner, with a slow ring pulsing out of
-// it; it turns the brand pink on hover.
+// A round button in WhatsApp's own green, fixed to the corner; it turns brand pink on hover.
 export function FloatingWhatsApp() {
   const { language, t } = useLocale();
   const url = whatsAppUrl(language === "ar" ? "مرحباً بويز آند غيرلز! لدي سؤال." : "Hello Boys & Girlz! I have a question.");
   if (!url) return null;
   return <a className="wa-fab" href={url} target="_blank" rel="noopener noreferrer" aria-label={t("Chat with us on WhatsApp")} title={t("Chat with us on WhatsApp")}>
-    <span className="wa-fab-ring" aria-hidden="true" />
     <WhatsAppIcon size={28} />
   </a>;
 }

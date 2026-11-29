@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_SALE_QUANTITY } from "../../domain/saleAvailability";
 export const cents = z.coerce.number().int().min(0).max(100_000_000);
 export const text = z.string().trim().max(500);
 export const requiredText = text.min(1);
@@ -24,7 +25,7 @@ export const saleSchema = z.object({
         price: cents.optional(),
         cost: cents.nullable().optional(),
         category: text.optional(),
-        quantity: z.coerce.number().int().min(1).max(999),
+        quantity: z.coerce.number().int().min(1).max(MAX_SALE_QUANTITY),
         discount: cents.default(0),
       }),
     )

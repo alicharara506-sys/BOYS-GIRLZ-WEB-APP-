@@ -87,10 +87,16 @@ def inspect(item):
         for node in schema.get("@graph", [schema]):
             if "@type" in node:
                 types.add(node["@type"])
-    assert "Organization" in types and "WebSite" in types, (url, types)
+    assert types.intersection({"Organization", "ClothingStore"}) and "WebSite" in types, (url, types)
     if path != "/":
         assert "BreadcrumbList" in types, (url, types)
-    assert "Product" not in types and "ClothingStore" not in types, (url, types)
+    assert "Product" not in types, (url, types)
+    for schema in page.schemas:
+        for node in schema.get("@graph", [schema]):
+            if node.get("@type") == "ClothingStore":
+                address = node.get("address", {})
+                assert address.get("streetAddress") and address.get("addressLocality"), (url, address)
+                assert address.get("addressCountry") == "LB", (url, address)
     noindex = "noindex" in page.meta.get("robots", "")
     assert noindex == (path.startswith("/product/") or path in {"/cart", "/checkout", "/wishlist"}), url
     return (url, page, types, noindex)
@@ -117,6 +123,6 @@ report = [
 ]
 for url, page, types, noindex in results:
     report.append("| " + " | ".join(map(cell, ["https://boysandgirlz.com" + url, page.title, page.meta["description"], page.h1s[0], ", ".join(sorted(types)), "noindex" if noindex else "indexable"])) + " |")
-report.extend(["", "`/newsletter` is a POST-only form endpoint (GET 404). Unknown pages, product IDs, categories and help topics return HTTP 404 with noindex metadata and navigation links.", ""])
+report.extend(["", "The retired `/newsletter` address and unknown pages, product IDs, categories and help topics return HTTP 404 with noindex metadata and navigation links.", ""])
 Path("docs/seo-pages.md").write_text("\n".join(report), encoding="utf-8")
 print(f"Verified {len(results)} server responses, parsed JSON-LD and checked internal page links. Report: docs/seo-pages.md")

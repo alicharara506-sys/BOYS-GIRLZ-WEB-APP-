@@ -1,4 +1,10 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+
+async function expectHomeHero(page: Page) {
+  await expect(page.getByRole("heading", { level: 1, name: "Kids Clothes, Baby Essentials & Toys" })).toBeVisible();
+  await expect(page.locator(".bh-title")).toBeVisible();
+  await expect(page.locator(".bh-title")).toContainText("Little clothes, for big smiles.");
+}
 
 test("home and product pages contain useful HTML before JavaScript runs", async ({ request, browser }) => {
   for (const [path, heading] of [
@@ -36,7 +42,7 @@ test("invalid URLs return real HTTP 404 responses", async ({ request }) => {
 
 test("quick shop adds an item and keeps the bag after refresh", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Little clothes, for big smiles." })).toBeVisible();
+  await expectHomeHero(page);
   await page.locator(".product-card").first().getByRole("button", { name: "Quick add" }).click();
   await page.locator(".product-card").first().getByRole("button", { name: "Add to bag" }).click();
   await expect(page.getByRole("button", { name: "Shopping bag, 1 items" })).toBeVisible();
@@ -67,7 +73,6 @@ test("checkout offers Cash on Delivery and never confirms an unconfigured order"
   await page.getByLabel("City or area").fill("Achrafieh");
   await page.getByLabel("Street and building").fill("Main Street, Building 4");
   await page.getByRole("button", { name: /Review order/ }).click();
-  await page.getByRole("button", { name: /Place Cash on Delivery order/ }).click();
   await expect(page.getByRole("alert")).toContainText("Ordering is not configured yet");
   await expect(page.getByRole("heading", { name: "Your order has been received." })).toHaveCount(0);
 });
@@ -75,13 +80,13 @@ test("checkout offers Cash on Delivery and never confirms an unconfigured order"
 test("the home journey uses the original logo artwork without WebGL", async ({ page }) => {
   await page.addInitScript(() => {
     const original = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (kind, ...options) {
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind, ...options) {
       if (kind === "webgl" || kind === "webgl2") return null;
       return original.call(this, kind, ...options);
     } as typeof original;
   });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Little clothes, for big smiles." })).toBeVisible();
+  await expectHomeHero(page);
   await expect(page.locator(".bh-stage")).toBeVisible();
   await expect(page.locator(".bh-stage .home-mascot")).toHaveCount(2);
   await expect(page.locator(".bh canvas")).toHaveCount(0);
@@ -96,7 +101,7 @@ test("the desktop hero shows the exact B and G logo characters", async ({ page }
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Little clothes, for big smiles." })).toBeVisible();
+  await expectHomeHero(page);
   await expect(page.locator(".bh-stage .home-mascot-boy")).toBeVisible();
   await expect(page.locator(".bh-stage .home-mascot-girl")).toBeVisible();
   await expect(page.locator(".bh canvas")).toHaveCount(0);

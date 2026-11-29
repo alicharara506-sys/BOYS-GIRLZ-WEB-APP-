@@ -1,35 +1,27 @@
-export function financials(
-  orders: {
-    status: string;
-    total: number;
-    createdAt: string;
-    items: { unitCost: number | null; quantity: number }[];
-  }[],
-  expenses: { amount: number; date: string }[],
-  liabilities: { amount: number; settled: number }[],
-  from: string,
-  to: string,
-) {
-  const accepted = orders.filter(
-    (o) =>
-      ["completed", "delivered"].includes(o.status) &&
-      o.createdAt.slice(0, 10) >= from &&
-      o.createdAt.slice(0, 10) <= to,
-  );
-  const sales = accepted.reduce((s, o) => s + o.total, 0);
-  const cogs = accepted
-    .flatMap((o) => o.items)
-    .reduce(
-      (s, l) => s + (l.unitCost === null ? 0 : l.unitCost * l.quantity),
-      0,
-    );
-  const expense = expenses
-    .filter((e) => e.date.slice(0, 10) >= from && e.date.slice(0, 10) <= to)
-    .reduce((s, e) => s + e.amount, 0);
+export type AccountActivity = {
+  code: string;
+  type: string;
+  debit: number;
+  credit: number;
+};
+
+// Financial cards follow the journal posting date in UTC. Refunds and restocked cost
+// reversals belong to their posting period, including full returns. Delivery revenue
+// remains until explicitly reversed. Order-date sales breakdowns are separate reports.
+export function financials(activity: AccountActivity[], liabilities: number) {
+  const sales = activity
+    .filter((a) => a.type === "income" || a.type === "contra-income")
+    .reduce((sum, a) => sum + a.credit - a.debit, 0);
+  const cogs = activity
+    .filter((a) => a.code === "5000")
+    .reduce((sum, a) => sum + a.debit - a.credit, 0);
+  const expense = activity
+    .filter((a) => a.type === "expense" && a.code !== "5000")
+    .reduce((sum, a) => sum + a.debit - a.credit, 0);
   return {
     Sales: sales,
     Expenses: expense,
-    Liabilities: liabilities.reduce((s, l) => s + l.amount - l.settled, 0),
+    Liabilities: liabilities,
     COGS: cogs,
     "Gross Profit": sales - cogs,
     "Net Profit": sales - cogs - expense,

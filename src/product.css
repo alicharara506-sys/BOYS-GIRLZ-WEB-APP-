@@ -25,6 +25,18 @@
 .photo-viewer .product-photo { mix-blend-mode: multiply; }
 .product-gallery > .small-muted { margin-top: 14px; color: var(--bng-tone-370); }
 
+/* On desktop, fit the full photo below the header and breadcrumbs instead of
+   making its height follow a wide gallery column. Keep room for thumbnails. */
+@media (min-width: 901px) {
+  .product-gallery { --gallery-controls-space: 0px; }
+  .product-gallery:has(.gallery-thumbs) { --gallery-controls-space: 92px; }
+  .product-gallery .photo-viewer {
+    aspect-ratio: auto;
+    height: min(620px, max(0px, calc(100svh - max(80px, var(--hdr-offset, 80px)) - 120px - var(--gallery-controls-space))));
+  }
+  .product-gallery .photo-viewer > .product-photo { width: 100%; height: 100%; aspect-ratio: auto; object-fit: contain; }
+}
+
 /* Title, price and the save chip. */
 /* The label above the title takes the shop's blue for boys and pink otherwise. */
 .product-details .eyebrow { color: var(--bng-tone-331); font-weight: 700; letter-spacing: .16em; }

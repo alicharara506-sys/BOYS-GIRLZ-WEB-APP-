@@ -7,12 +7,15 @@ services:
     branch: website-cleanup
     buildCommand: npm ci && npm run build
     startCommand: npm run start:production
-    healthCheckPath: /robots.txt
+    healthCheckPath: /health/ready
     envVars:
       - key: NODE_ENV
         value: production
       - key: HOST
         value: 0.0.0.0
+      # Set only the actual edge proxy IPs/CIDRs; do not use unrestricted trust.
+      - key: TRUST_PROXY
+        sync: false
       - key: VITE_PUBLIC_SITE_URL
         value: https://boysandgirlz.com
       - key: VITE_CATALOG_VERIFIED

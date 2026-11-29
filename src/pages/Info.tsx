@@ -83,13 +83,11 @@ export function About() {
           <span className="about-field about-field-blue" />
         </div>
         <div className="about-hero-copy">
-          {/* The H1 is the keyword line in the pill; the big slogan below is a tagline. */}
-          <h1 className="bh-kicker"><span className="bh-pulse" aria-hidden="true"><Heart size={13} /></span>{pageHeading("/about", language)}</h1>
-          <p className="about-title">
+          <h1 className="about-title">
             <span className="sr-only">{lineOne} {lineTwo}</span>
             <span className="bh-line" aria-hidden="true"><AnimatedLine text={lineOne} start={0} byWord={language === "ar"} /></span>
             <span className="bh-line bh-line-accent" aria-hidden="true"><AnimatedLine text={lineTwo} start={lineOne.length} gradient byWord={language === "ar"} /></span>
-          </p>
+          </h1>
           <p className="about-lead">{t("First smiles. First steps. The first time they insist on dressing themselves.")}</p>
         </div>
         <GrowingSteps />
@@ -193,10 +191,9 @@ export function Contact() {
           <span className="about-field about-field-pink" />
           <span className="about-field about-field-blue" />
         </div>
-        <h1 className="bh-kicker"><span className="bh-pulse" aria-hidden="true"><Heart size={13} /></span>{pageHeading("/contact", language)}</h1>
-        <p className="contact-title">
+        <h1 className="contact-title">
           <SplitTitle text={heading} byWord={language === "ar"} />
-        </p>
+        </h1>
         <p className="contact-lead">{t("Questions about a little favorite? We’re here to help.")}</p>
       </section>
 

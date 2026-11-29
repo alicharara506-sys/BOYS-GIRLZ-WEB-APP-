@@ -209,9 +209,6 @@ html[dir="rtl"] .buddies-bubble { border-radius: 18px 18px 6px 18px; }
 .wa-fab:hover { color: var(--bng-tone-7); background: var(--bng-tone-331); transform: scale(1.05); box-shadow: 0 10px 24px -6px var(--bng-tone-333); }
 .wa-fab:focus-visible { outline: 2px solid var(--bng-tone-331); outline-offset: 3px; }
 .wa-fab svg { position: relative; }
-.wa-fab-ring { position: absolute; inset: 0; border-radius: inherit; background: var(--bng-tone-422); animation: wa-ping 2.4s cubic-bezier(0, 0, .2, 1) infinite; transition: background-color .3s ease; }
-.wa-fab:hover .wa-fab-ring { background: var(--bng-tone-343); }
-@keyframes wa-ping { 75%, 100% { transform: scale(2); opacity: 0; } }
 @media (min-width: 768px) { .wa-fab { bottom: 32px; inset-inline-end: 32px; } }
 body:has(.buy-bar.is-visible) .wa-fab { bottom: 96px; }
 

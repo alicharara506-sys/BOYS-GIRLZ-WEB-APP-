@@ -6,6 +6,8 @@ import {
 } from "@supabase/ssr";
 import { redirect } from "react-router";
 import { supabaseConfig } from "./supabase.server";
+import { readFormBody } from "./request-body.server";
+import { AttemptLimiter } from "../../scripts/request-security.mjs";
 export const adminHeaders = {
   "Cache-Control": "no-store, private",
   "X-Robots-Tag": "noindex, nofollow, noarchive",
@@ -13,28 +15,11 @@ export const adminHeaders = {
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "same-origin",
 };
-// Failed sign-ins, counted per email (5 tries) and per visitor address (20 tries) for 15 minutes.
-// Only expired entries are removed, so nobody can wipe the counts by trying lots of fake emails.
-const failures = new Map<string, { count: number; until: number }>();
-const LOCK_MS = 15 * 60 * 1000;
-const MAX_TRACKED = 5000;
+// Single-process deployment: concurrent attempts reserve capacity before contacting Auth.
+// A shared edge limiter is required before replicas; see docs/operations.md.
+const failures = new AttemptLimiter();
 function clientAddress(request: Request) {
-  // Render's proxy appends the real visitor address last; earlier entries can be set by the visitor.
-  const forwarded = (request.headers.get("x-forwarded-for") || "").split(",").map((part) => part.trim()).filter(Boolean);
-  return forwarded.at(-1) || "local";
-}
-function isLocked(key: string, limit: number, now: number) {
-  const entry = failures.get(key);
-  return Boolean(entry && entry.until > now && entry.count >= limit);
-}
-function recordFailure(key: string, now: number) {
-  for (const [k, entry] of failures) if (entry.until <= now) failures.delete(k);
-  const entry = failures.get(key);
-  const count = entry && entry.until > now ? entry.count + 1 : 1;
-  failures.delete(key);
-  failures.set(key, { count, until: now + LOCK_MS });
-  // Memory guard: drop the oldest entries only if far too many are still live.
-  while (failures.size > MAX_TRACKED) failures.delete(failures.keys().next().value as string);
+  return request.headers.get("x-bng-client-address") || "local";
 }
 function context(request: Request) {
   const headers = new Headers({
@@ -72,7 +57,7 @@ function csrf(request: Request) {
     )?.value || ""
   );
 }
-function checkPost(request: Request, form: FormData) {
+export function verifyAdminPost(request: Request, form: FormData) {
   const url = new URL(request.url);
   const received = String(form.get("csrfToken") || "");
   const expected = csrf(request);
@@ -147,45 +132,52 @@ export async function requireAdmin(request: Request) {
   };
 }
 export async function requireAdminMutation(request: Request, form: FormData) {
-  checkPost(request, form);
+  verifyAdminPost(request, form);
   return requireAdmin(request);
 }
 export async function loginAdmin(request: Request, form: FormData) {
-  checkPost(request, form);
+  verifyAdminPost(request, form);
   const state = context(request);
   const email = String(form.get("email") || "")
     .trim()
     .toLowerCase();
-  const now = Date.now();
   const emailKey = `email:${email}`;
   const addressKey = `ip:${clientAddress(request)}`;
-  if (isLocked(emailKey, 5, now) || isLocked(addressKey, 20, now))
+  const finish = failures.reserve([
+    { key: emailKey, limit: 5 },
+    { key: addressKey, limit: 20 },
+  ]);
+  if (!finish)
     return new Response(
       JSON.stringify({ error: "Too many attempts. Try again in 15 minutes." }),
       { status: 429, headers: state.headers },
     );
-  const { error } = await state.client.auth.signInWithPassword({
-    email,
-    password: String(form.get("password") || ""),
-  });
-  if (error || !(await owner(state.client))) {
-    await state.client.auth.signOut();
-    recordFailure(emailKey, Date.now());
-    recordFailure(addressKey, Date.now());
-    return new Response(
-      JSON.stringify({
-        error:
-          "The login details are incorrect or this account is not the shop owner.",
-      }),
-      { status: 401, headers: state.headers },
-    );
+  let failed = true;
+  try {
+    const { error } = await state.client.auth.signInWithPassword({
+      email,
+      password: String(form.get("password") || ""),
+    });
+    if (error || !(await owner(state.client))) {
+      await state.client.auth.signOut();
+      return new Response(
+        JSON.stringify({
+          error:
+            "The login details are incorrect or this account is not the shop owner.",
+        }),
+        { status: 401, headers: state.headers },
+      );
+    }
+    failed = false;
+    failures.clearFailures(emailKey);
+    return redirect("/admin", { status: 303, headers: state.headers });
+  } finally {
+    finish(failed);
   }
-  failures.delete(emailKey);
-  return redirect("/admin", { status: 303, headers: state.headers });
 }
 export async function logoutAdmin(request: Request) {
-  const form = await request.formData();
-  checkPost(request, form);
+  const form = await readFormBody(request, 16 * 1024);
+  verifyAdminPost(request, form);
   const state = context(request);
   await state.client.auth.signOut();
   return redirect("/admin/login", { status: 303, headers: state.headers });

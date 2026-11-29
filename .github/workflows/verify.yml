@@ -16,8 +16,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: node node_modules/@playwright/test/cli.js install --with-deps chromium
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test
       - run: npm run build

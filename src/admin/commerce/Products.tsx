@@ -1,5 +1,5 @@
-import { useContext, useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { Barcode, Plus, Search, Upload } from "lucide-react";
 import type { CommerceSnapshot } from "../../server/commerce/queries.server";
 import {
@@ -18,20 +18,20 @@ import {
   PrintButton,
   Select,
   str,
-  TokenContext,
   usd,
+  useAdminSearch,
   useCommand,
 } from "./ui";
 import { InlineSelect } from "./InlineSelect";
 import { finalPrice } from "../../domain/pricing";
-import { useSearchParams } from "react-router";
+import { normalizeVariantCode } from "../../domain/variantCodes";
 import JsBarcode from "jsbarcode";
 import { AddProductModal } from "./AddProductModal";
 import { StockGrid } from "./StockGrid";
 type Props = { data: CommerceSnapshot };
 export function Products({ data }: Props) {
-  const [query, setQuery] = useState("");
-  const [archived, setArchived] = useState(false);
+  const { params, setParams, query, setQuery } = useAdminSearch();
+  const archived = params.get("archived") === "1";
   const [adding, setAdding] = useState(false);
   const [created, setCreated] = useState("");
   const cmd = useCommand();
@@ -56,7 +56,11 @@ export function Products({ data }: Props) {
           <Link to="/admin/products/new" className="co-button">
             Full editor
           </Link>
-          <button type="button" className="co-button primary" onClick={() => setAdding(true)}>
+          <button
+            type="button"
+            className="co-button primary"
+            onClick={() => setAdding(true)}
+          >
             <Plus size={17} />
             Add product
           </button>
@@ -74,10 +78,20 @@ export function Products({ data }: Props) {
       )}
       {/* Straight after creating a product: enter how many of each size and color you have. */}
       {created && data.products.some((p) => p.id === created) && (
-        <Modal title={`Stock for ${data.products.find((p) => p.id === created)!.name}`} onClose={() => setCreated("")} className="co-modal-wizard">
+        <Modal
+          title={`Stock for ${data.products.find((p) => p.id === created)!.name}`}
+          onClose={() => setCreated("")}
+          className="co-modal-wizard"
+        >
           <div className="apm-step">
-            <p className="apm-note">Product created. Now enter how many you have of each size and color, or close this and do it later from the product page.</p>
-            <StockGrid product={data.products.find((p) => p.id === created)!} onSaved={() => setCreated("")} />
+            <p className="apm-note">
+              Product created. Now enter how many you have of each size and
+              color, or close this and do it later from the product page.
+            </p>
+            <StockGrid
+              product={data.products.find((p) => p.id === created)!}
+              onSaved={() => setCreated("")}
+            />
           </div>
         </Modal>
       )}
@@ -95,7 +109,14 @@ export function Products({ data }: Props) {
           </div>
           <button
             className={`co-button ${archived ? "active" : ""}`}
-            onClick={() => setArchived(!archived)}
+            onClick={() =>
+              setParams((current) => {
+                if (archived) current.delete("archived");
+                else current.set("archived", "1");
+                current.delete("page");
+                return current;
+              })
+            }
           >
             {archived ? "Show active" : "Archived products"}
           </button>
@@ -177,13 +198,27 @@ export function Products({ data }: Props) {
     </>
   );
 }
+function productEditorKey(product: CommerceSnapshot["products"][number] | undefined) {
+  if (!product) return "";
+  // Inventory updates touch updatedAt too. Only actual editable details can conflict
+  // with this form; stock continues to refresh independently in the grid.
+  return JSON.stringify([
+    product.id, product.name, product.slug, product.description, product.shopId,
+    product.categoryId, product.gender, product.brand, product.condition, product.season,
+    product.price, product.onlinePrice, product.cost, product.threshold, product.discountType,
+    product.discountValue, product.featured, product.visibility, product.imageUrl, product.imageIndex,
+    product.variants.map((variant) => [variant.id, variant.size, variant.color, variant.sku, variant.barcode])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ]);
+}
 export function ProductEditor({ data, id }: Props & { id: string }) {
-  const product = data.products.find((p) => p.id === id);
+  const currentProduct = data.products.find((p) => p.id === id);
+  const [savedProduct, setSavedProduct] = useState(currentProduct);
+  const product = currentProduct ? savedProduct || currentProduct : undefined;
   const cmd = useCommand();
   const [preview, setPreview] = useState(product?.imageUrl || "");
   const [editingColors, setEditingColors] = useState(false);
   const [colorsSaved, setColorsSaved] = useState(false);
-  const token = useContext(TokenContext);
   const [params] = useSearchParams();
   const [shopId, setShopId] = useState(
     product?.shopId || data.shops[0]?.id || "",
@@ -193,6 +228,40 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
       data.categories.find((c) => c.name === params.get("category"))?.id ||
       "",
   );
+  const detailsKey = productEditorKey(currentProduct);
+  const savedVersion = useRef(detailsKey);
+  const formRef = useRef<HTMLFormElement>(null);
+  const dirty = useRef(false);
+  const awaitingSave = useRef(false);
+  const replyAtSubmit = useRef(cmd.data);
+  const [detailsConflict, setDetailsConflict] = useState(false);
+  const loadCurrentProduct = useCallback(() => {
+    if (!currentProduct) return;
+    formRef.current?.reset();
+    dirty.current = false;
+    savedVersion.current = detailsKey;
+    setSavedProduct(currentProduct);
+    setPreview(currentProduct.imageUrl || "");
+    setShopId(currentProduct.shopId || data.shops[0]?.id || "");
+    setCategoryId(currentProduct.categoryId || "");
+    setDetailsConflict(false);
+  }, [currentProduct, detailsKey, data.shops]);
+  useEffect(() => {
+    if (!awaitingSave.current || cmd.busy || !cmd.data || cmd.data === replyAtSubmit.current) return;
+    awaitingSave.current = false;
+    if (cmd.data.success) loadCurrentProduct();
+  }, [cmd.busy, cmd.data, loadCurrentProduct]);
+  useEffect(() => {
+    if (!currentProduct || savedVersion.current === detailsKey) return;
+    if (dirty.current) {
+      setDetailsConflict(true);
+      return;
+    }
+    loadCurrentProduct();
+  }, [currentProduct, detailsKey, loadCurrentProduct]);
+  useEffect(() => () => {
+    if (preview.startsWith("blob:")) URL.revokeObjectURL(preview);
+  }, [preview]);
   if (id !== "new" && !product) return <Empty>Product not found.</Empty>;
   const save = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -213,6 +282,7 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
           ? num(form, "discountValue")
           : amount(form.get("discountValue")),
       gender: str(form, "gender"),
+      condition: str(form, "condition"),
       brand: str(form, "brand"),
       season: str(form, "season"),
       imageUrl: str(form, "imageUrl"),
@@ -233,14 +303,9 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
         .map((s) => s.trim())
         .filter(Boolean),
     };
-    form.set("payload", JSON.stringify(payload));
-    form.set("intent", "product");
-    form.set("csrfToken", token);
-    cmd.fetcher.submit(form, {
-      method: "post",
-      action: "/admin",
-      encType: "multipart/form-data",
-    });
+    if (detailsConflict) return;
+    replyAtSubmit.current = cmd.data;
+    if (cmd.submit("product", payload, form)) awaitingSave.current = true;
   };
   return (
     <>
@@ -260,7 +325,15 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
         </div>
         <div className="co-head-actions">
           {product && (
-            <button type="button" className="co-button primary" onClick={() => { setColorsSaved(false); setEditingColors(true); }}>
+            <button
+              type="button"
+              className="co-button primary"
+              disabled={cmd.busy}
+              onClick={() => {
+                setColorsSaved(false);
+                setEditingColors(true);
+              }}
+            >
               Edit colors & photos
             </button>
           )}
@@ -272,10 +345,31 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
       {/* The guided modal edits details, colors, photos, per-color sizes and availability; this
           page keeps the advanced fields (cost, in-store price, barcodes, visibility). */}
       {editingColors && product && (
-        <AddProductModal data={data} product={product} onClose={() => setEditingColors(false)} onCreated={() => { setEditingColors(false); setColorsSaved(true); }} />
+        <AddProductModal
+          data={data}
+          product={currentProduct!}
+          onClose={() => setEditingColors(false)}
+          onCreated={() => {
+            setEditingColors(false);
+            setColorsSaved(true);
+          }}
+        />
       )}
-      {colorsSaved && <div className="co-alert success" role="status">Colors and photos saved.</div>}
+      {colorsSaved && (
+        <div className="co-alert success" role="status">
+          Colors and photos saved.
+        </div>
+      )}
       <Feedback data={cmd.data} />
+      {detailsConflict && (
+        <div className="co-alert warning" role="alert">
+          Product details changed while you were editing. Your draft is preserved.
+          Review the latest details before saving.{" "}
+          <button type="button" className="co-button" onClick={loadCurrentProduct}>
+            Load latest product details
+          </button>
+        </div>
+      )}
       {cmd.data?.result?.id && !product && (
         <Link
           className="co-button primary"
@@ -284,7 +378,11 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
           Open saved product
         </Link>
       )}
-      <form className="co-editor-layout" onSubmit={save}>
+      <form ref={formRef} className="co-editor-layout" onSubmit={save} onChange={(event) => {
+        const target = event.target as HTMLElement;
+        if (event.currentTarget.contains(target) && !target.closest(".sg")) dirty.current = true;
+      }}>
+        <fieldset disabled={cmd.busy} aria-busy={cmd.busy} style={{ display: "contents" }}>
         <div>
           <Panel title="The essentials">
             <div className="co-form co-two">
@@ -305,6 +403,7 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
                 kind="shop"
                 value={shopId}
                 onChange={(id) => {
+                  dirty.current = true;
                   setShopId(id);
                   setCategoryId("");
                 }}
@@ -313,7 +412,7 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
               <InlineSelect
                 kind="category"
                 value={categoryId}
-                onChange={setCategoryId}
+                onChange={(id) => { dirty.current = true; setCategoryId(id); }}
                 options={data.categories.filter((c) => c.shopId === shopId)}
                 shopId={shopId}
               />
@@ -334,6 +433,15 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
                 required
               />
               <Select
+                name="condition"
+                label="Condition"
+                value={product?.condition || "new"}
+                options={[
+                  { value: "new", label: "New" },
+                  { value: "like-new", label: "Like new (Outlet)" },
+                ]}
+              />
+              <Select
                 name="season"
                 label="Season"
                 value={product?.season}
@@ -347,6 +455,7 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
               <label className="co-field co-wide">
                 <span>Description</span>
                 <textarea
+                  key={`${product?.id || "new"}:${product?.description || ""}`}
                   name="description"
                   defaultValue={product?.description}
                   rows={4}
@@ -355,8 +464,11 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
             </div>
           </Panel>
           {product && (
-            <Panel title="Stock on hand" subtitle="Type the count for each size and color, then save once.">
-              <StockGrid key={product.id} product={product} />
+            <Panel
+              title="Stock on hand"
+              subtitle="Type the count for each size and color, then save once."
+            >
+              <StockGrid key={product.id} product={currentProduct!} />
             </Panel>
           )}
           <Panel title="Pricing & stock">
@@ -449,7 +561,9 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
               <Upload size={20} />
               <span>
                 Upload a product image
-                <small>JPG, PNG, WebP or GIF · up to 15 MB, shrunk automatically</small>
+                <small>
+                  JPG, PNG, WebP or GIF · up to 15 MB, shrunk automatically
+                </small>
               </span>
               <input
                 name="imageFile"
@@ -516,13 +630,14 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
               <button
                 className="co-button primary"
                 type="submit"
-                disabled={cmd.busy}
+                disabled={cmd.busy || detailsConflict}
               >
                 {cmd.busy ? "Saving…" : "Save product"}
               </button>
             </div>
           </Panel>
         </aside>
+        </fieldset>
       </form>
       {product && (
         <Panel title="Variant identifiers">
@@ -580,20 +695,24 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
 function LabelBarcode({ value }: { value: string }) {
   const ref = useRef<SVGSVGElement>(null);
   useEffect(() => {
-    if (ref.current)
+    if (ref.current) {
+      const moduleWidth = 1.3;
       JsBarcode(ref.current, value, {
         format: "CODE128",
-        width: 1.3,
+        width: moduleWidth,
         height: 38,
         fontSize: 11,
         margin: 4,
+        marginLeft: 10 * moduleWidth,
+        marginRight: 10 * moduleWidth,
       });
+    }
   }, [value]);
   return <svg ref={ref} aria-label={`Barcode ${value}`} />;
 }
 export function Inventory({ data }: Props) {
-  const [query, setQuery] = useState("");
-  const [low, setLow] = useState(false);
+  const { params, setParams, query, setQuery } = useAdminSearch();
+  const low = params.get("low") === "1";
   const [adjust, setAdjust] = useState<string | null>(null);
   const [labels, setLabels] = useState(false);
   // "products": one card per product with its stock grid (easiest on a phone).
@@ -606,11 +725,26 @@ export function Inventory({ data }: Props) {
     .filter(
       (v) =>
         (!low || v.stock <= v.product.threshold) &&
-        `${v.product.name} ${v.sku} ${v.barcode} ${v.size} ${v.color}`
+        `${v.product.name} ${v.product.brand} ${v.product.category} ${v.sku} ${v.barcode} ${v.size} ${v.color}`
           .toLowerCase()
           .includes(query.toLowerCase()),
     );
   const current = variants.find((v) => v.id === adjust);
+  const printable: typeof variants = [];
+  const skipped: { variant: (typeof variants)[number]; reason: string }[] = [];
+  if (labels) {
+    const conflicts = new Set(data.conflictingCodes);
+    for (const variant of variants) {
+      const { barcode } = variant;
+      if (conflicts.has(normalizeVariantCode(barcode))) {
+        skipped.push({ variant, reason: "Another variant uses this code" });
+      } else if (!/^[ -~]+$/.test(barcode) || barcode.trim() !== barcode) {
+        skipped.push({ variant, reason: "Invalid label barcode" });
+      } else {
+        printable.push(variant);
+      }
+    }
+  }
   return (
     <>
       <div className="co-page-head">
@@ -626,7 +760,7 @@ export function Inventory({ data }: Props) {
         </div>
         <div className="co-actions">
           <Download kind="inventory" label="Export inventory" />
-          <button className="co-button" onClick={() => setLabels(true)}>
+          <button className="co-button" disabled={!variants.length} onClick={() => setLabels(true)}>
             <Barcode size={17} />
             Print labels
           </button>
@@ -645,97 +779,150 @@ export function Inventory({ data }: Props) {
           </div>
           <button
             className={`co-button ${low ? "active" : ""}`}
-            onClick={() => setLow(!low)}
+            onClick={() =>
+              setParams((current) => {
+                if (low) current.delete("low");
+                else current.set("low", "1");
+                current.delete("page");
+                return current;
+              })
+            }
           >
-            Low stock ({data.lowStock.length})
+            Low stock ({data.attention.lowStock})
           </button>
           <div className="inv-view" role="group" aria-label="View">
-            <button type="button" className={`co-button ${view === "products" ? "active" : ""}`} aria-pressed={view === "products"} onClick={() => setView("products")}>By product</button>
-            <button type="button" className={`co-button ${view === "table" ? "active" : ""}`} aria-pressed={view === "table"} onClick={() => setView("table")}>Detailed table</button>
+            <button
+              type="button"
+              className={`co-button ${view === "products" ? "active" : ""}`}
+              aria-pressed={view === "products"}
+              onClick={() => setView("products")}
+            >
+              By product
+            </button>
+            <button
+              type="button"
+              className={`co-button ${view === "table" ? "active" : ""}`}
+              aria-pressed={view === "table"}
+              onClick={() => setView("table")}
+            >
+              Detailed table
+            </button>
           </div>
         </div>
         {view === "products" && (
           <div className="inv-cards">
             {data.products
-              .filter((p) => !p.archived && variants.some((v) => v.productId === p.id))
+              .filter(
+                (p) =>
+                  !p.archived && variants.some((v) => v.productId === p.id),
+              )
               .map((p) => {
                 const units = p.variants.reduce((sum, v) => sum + v.stock, 0);
-                const lowCount = p.variants.filter((v) => v.stock <= p.threshold).length;
+                const lowCount = p.variants.filter(
+                  (v) => v.stock <= p.threshold,
+                ).length;
                 const isOpen = open === p.id;
                 return (
-                  <article key={p.id} className={`inv-card ${isOpen ? "is-open" : ""}`}>
-                    <button type="button" className="inv-card-head" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : p.id)}>
-                      <img src={p.imageUrl || `/assets/catalog-previews/${p.imageIndex}.webp`} alt="" />
+                  <article
+                    key={p.id}
+                    className={`inv-card ${isOpen ? "is-open" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="inv-card-head"
+                      aria-expanded={isOpen}
+                      onClick={() => setOpen(isOpen ? null : p.id)}
+                    >
+                      <img
+                        src={
+                          p.imageUrl ||
+                          `/assets/catalog-previews/${p.imageIndex}.webp`
+                        }
+                        alt=""
+                      />
                       <span>
                         <strong>{p.name}</strong>
-                        <small>{new Set(p.variants.map((v) => v.color)).size} colors · {new Set(p.variants.map((v) => v.size)).size} sizes</small>
+                        <small>
+                          {new Set(p.variants.map((v) => v.color)).size} colors
+                          · {new Set(p.variants.map((v) => v.size)).size} sizes
+                        </small>
                       </span>
                       <span className="inv-units">
                         <b>{units}</b> units
-                        {lowCount > 0 && <Badge tone="amber">{lowCount} low</Badge>}
+                        {lowCount > 0 && (
+                          <Badge tone="amber">{lowCount} low</Badge>
+                        )}
                       </span>
                     </button>
-                    {isOpen && <div className="inv-card-body"><StockGrid product={p} /></div>}
+                    {isOpen && (
+                      <div className="inv-card-body">
+                        <StockGrid product={p} />
+                      </div>
+                    )}
                   </article>
                 );
               })}
             {!variants.length && <Empty>No inventory matches this view.</Empty>}
           </div>
         )}
-        {view === "table" && <div className="co-table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Product / Variant</th>
-                <th>SKU / Barcode</th>
-                <th>Available</th>
-                <th>Threshold</th>
-                <th>Suggested reorder</th>
-                <th>Average cost</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {variants.map((v) => (
-                <tr key={v.id}>
-                  <td>
-                    <strong>{v.product.name}</strong>
-                    <small>
-                      {v.size} · {v.color}
-                    </small>
-                  </td>
-                  <td>
-                    {v.sku}
-                    <small>{v.barcode}</small>
-                  </td>
-                  <td>
-                    <Badge
-                      tone={v.stock <= v.product.threshold ? "amber" : "green"}
-                    >
-                      {v.stock} units
-                    </Badge>
-                  </td>
-                  <td>{v.product.threshold}</td>
-                  <td>
-                    {v.stock <= v.product.threshold
-                      ? Math.max(0, v.product.threshold * 2 - v.stock)
-                      : "—"}
-                  </td>
-                  <td>{usd(v.averageCost)}</td>
-                  <td>
-                    <button
-                      className="co-text-link"
-                      onClick={() => setAdjust(v.id)}
-                    >
-                      Adjust
-                    </button>
-                  </td>
+        {view === "table" && (
+          <div className="co-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Product / Variant</th>
+                  <th>SKU / Barcode</th>
+                  <th>Available</th>
+                  <th>Threshold</th>
+                  <th>Suggested reorder</th>
+                  <th>Average cost</th>
+                  <th />
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {!variants.length && <Empty>No inventory matches this view.</Empty>}
-        </div>}
+              </thead>
+              <tbody>
+                {variants.map((v) => (
+                  <tr key={v.id}>
+                    <td>
+                      <strong>{v.product.name}</strong>
+                      <small>
+                        {v.size} · {v.color}
+                      </small>
+                    </td>
+                    <td>
+                      {v.sku}
+                      <small>{v.barcode}</small>
+                    </td>
+                    <td>
+                      <Badge
+                        tone={
+                          v.stock <= v.product.threshold ? "amber" : "green"
+                        }
+                      >
+                        {v.stock} units
+                      </Badge>
+                    </td>
+                    <td>{v.product.threshold}</td>
+                    <td>
+                      {v.stock <= v.product.threshold
+                        ? Math.max(0, v.product.threshold * 2 - v.stock)
+                        : "—"}
+                    </td>
+                    <td>{usd(v.averageCost)}</td>
+                    <td>
+                      <button
+                        className="co-text-link"
+                        onClick={() => setAdjust(v.id)}
+                      >
+                        Adjust
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!variants.length && <Empty>No inventory matches this view.</Empty>}
+          </div>
+        )}
       </Panel>
       <Panel title="Recent stock movements">
         <div className="co-table-wrap">
@@ -806,17 +993,32 @@ export function Inventory({ data }: Props) {
       )}
       {labels && (
         <Modal title="Barcode labels" onClose={() => setLabels(false)}>
-          <p>
-            Printing the {variants.length} variants in the current filtered
-            view.
-          </p>
-          <PrintButton label="Print labels" />
+          <p>{printable.length} printable labels on inventory page {data.pagination.page}, one per matching size and color.</p>
+          {skipped.length > 0 && (
+            <div className="co-alert warning" role="alert">
+              <details>
+                <summary>
+                  {skipped.length} {skipped.length === 1 ? "variant" : "variants"} skipped. Review barcodes
+                </summary>
+                <ul>
+                  {skipped.map(({ variant, reason }) => (
+                    <li key={variant.id}>
+                      <Link to={`/admin/products/${variant.product.id}`}>
+                        {variant.product.name} · {variant.size} · {variant.color}
+                      </Link>{" — "}{reason}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          )}
+          {printable.length > 0 && <PrintButton label="Print labels" />}
           <div className="co-label-sheet">
-            {variants.map((v) => (
+            {printable.map((v) => (
               <div className="co-label" key={v.id}>
                 <strong>{v.product.name}</strong>
                 <small>
-                  {v.size} · {v.color} · {usd(v.product.price)}
+                  {v.size} · {v.color} · {usd(finalPrice(v.product.price, v.product))}
                 </small>
                 <LabelBarcode value={v.barcode} />
               </div>

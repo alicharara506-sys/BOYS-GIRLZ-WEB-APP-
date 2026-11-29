@@ -32,6 +32,7 @@ import { CountingMoney, Quantity } from "./Cart";
 import { ProductImage } from "../components/ProductCard";
 import { SplitTitle } from "../components/HeroSection";
 import { useReducedMotion } from "../hooks/useExperience";
+import { canAddToCart, reconcileSelection } from "../state/storeCore";
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -61,14 +62,14 @@ function ProductContent({ product: p }: { product: Product }) {
   const delivery = useDelivery();
   // Opens on the first color that is in stock. Switching color changes only the photos, the
   // availability and which sizes can be picked; the name, description and price never change.
-  const [color, setColor] = useState(defaultColor(p));
-  const [size, setSize] = useState(() => colorSizes(p, defaultColor(p))[0] || "");
+  const [selection, setSelection] = useState(() => reconcileSelection(p, { color: defaultColor(p), size: "" }));
+  const { color, size } = selection;
+  useEffect(() => { setSelection((current) => reconcileSelection(p, current)); }, [p]);
   // The sizes the chosen color comes in. Other sizes stay visible but can't be picked.
   const sizesInColor = colorSizes(p, color);
   const chooseColor = (next: string) => {
-    setColor(next);
     const nextSizes = colorSizes(p, next);
-    if (!nextSizes.includes(size)) setSize(nextSizes[0] || "");
+    setSelection({ color: next, size: nextSizes.includes(size) ? size : nextSizes[0] || "" });
   };
   const colorOut = !colorAvailable(p, color);
   const singleColor = p.colorMode === "single" && Boolean(p.colorVariants?.length);
@@ -78,11 +79,16 @@ function ProductContent({ product: p }: { product: Product }) {
   const { add } = useStore();
   const reduceMotion = useReducedMotion();
   const [added, setAdded] = useState(false);
+  const addedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    setAdded(false);
+    return () => window.clearTimeout(addedTimer.current);
+  }, [p]);
   const [openDetail, setOpenDetail] = useState(0);
   const [showBar, setShowBar] = useState(false);
   const purchaseRef = useRef<HTMLDivElement>(null);
   const relatedRef = useRef<HTMLElement>(null);
-  const soldOut = colorOut || p.available === false || (p.productType === "shoes" && p.sizes.length === 0);
+  const soldOut = !canAddToCart(p, size, color) || (p.productType === "shoes" && p.sizes.length === 0);
   const unavailableLabel = colorOut
     ? language === "ar" ? "هذا اللون غير متوفر حالياً" : "This color is out of stock"
     : p.available === false
@@ -90,9 +96,10 @@ function ProductContent({ product: p }: { product: Product }) {
       : t("Sizes coming soon");
   // Adds to the bag and briefly shows a drawn check on the button.
   const addToBag = (target: HTMLElement) => {
-    add(p, size, color, quantity, target);
+    if (!add(p, size, color, quantity, target)) return;
     setAdded(true);
-    window.setTimeout(() => setAdded(false), 1600);
+    window.clearTimeout(addedTimer.current);
+    addedTimer.current = window.setTimeout(() => setAdded(false), 1600);
   };
   // The sticky bar slides up once the main Add to bag button has scrolled out of view.
   useEffect(() => {
@@ -190,7 +197,7 @@ function ProductContent({ product: p }: { product: Product }) {
                   key={s}
                   type="button"
                   className={`${size === s ? "selected" : ""} ${missing ? "is-missing" : ""}`}
-                  onClick={() => setSize(s)}
+                  onClick={() => setSelection((current) => ({ ...current, size: s }))}
                   aria-pressed={size === s}
                   disabled={missing}
                   aria-label={missing ? `${t(s)} (${language === "ar" ? `غير متوفر باللون ${t(color)}` : `not available in ${color}`})` : undefined}
@@ -296,11 +303,11 @@ function ProductContent({ product: p }: { product: Product }) {
         className="fit-guide"
       >
         <p className="fit-guide-note"><Ruler size={16} aria-hidden="true" /> {t("Ask the shop for verified measurements before choosing a size.")}</p>
-        <ol className="fit-steps" role="radiogroup" aria-label={t("Size")}>
+        <ol className="fit-steps" role="group" aria-label={t("Size")}>
           <span className="fit-line" aria-hidden="true" />
           {p.sizes.map((s, index) => <li key={s} style={{ "--i": index } as CSSProperties}>
-            <button type="button" role="radio" aria-checked={size === s} className={size === s ? "is-chosen" : ""} disabled={!sizesInColor.includes(s)}
-              onClick={() => { setSize(s); setSizeGuide(false); }}>
+            <button type="button" aria-pressed={size === s} className={size === s ? "is-chosen" : ""} disabled={!sizesInColor.includes(s)}
+              onClick={() => { setSelection((current) => ({ ...current, size: s })); setSizeGuide(false); }}>
               <span className="fit-dot" aria-hidden="true">{size === s && <Check size={13} />}</span>
               <span className="fit-name">{t(s)}</span>
               {sizeHeights[s] && <span className="fit-cm">{sizeHeights[s].startsWith("up") ? "" : "≈ "}<bdi>{t(sizeHeights[s])}</bdi> {t("cm")}</span>}

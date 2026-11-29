@@ -95,6 +95,26 @@ export function canAddToCart(
   if (details.sizes?.length && !details.sizes.includes(size)) return false;
   return details.available;
 }
+
+// Filters and selection reconciliation use the same eligibility rule as the cart.
+export function matchesAvailableVariant(product: CatalogEntry, size = "", color = ""): boolean {
+  return (color ? [color] : product.colors).some((option) =>
+    (size ? [size] : product.sizes.length ? product.sizes : [""]).some((candidate) => canAddToCart(product, candidate, option)),
+  );
+}
+
+export function reconcileSelection(product: CatalogEntry, current: { size: string; color: string }): { size: string; color: string } {
+  if (canAddToCart(product, current.size, current.color)) return current;
+  const colors = [current.color, ...product.colors.filter((color) => color !== current.color)];
+  for (const color of colors) {
+    const sizes = [current.size, ...product.sizes.filter((size) => size !== current.size)];
+    for (const size of sizes) if (canAddToCart(product, size, color)) return { size, color };
+  }
+  const color = product.colors.includes(current.color) ? current.color : product.colors[0] || "";
+  const details = product.colorVariants?.find((variant) => variant.name === color);
+  const sizes = details?.sizes?.length ? product.sizes.filter((size) => details.sizes!.includes(size)) : product.sizes;
+  return { color, size: sizes.includes(current.size) ? current.size : sizes[0] || "" };
+}
 export function restoreStore(
   raw: string | null,
   catalog: CatalogEntry[],
@@ -137,7 +157,7 @@ export function restoreStore(
   }
 }
 // Bag totals before any promo code. With a delivery rule, the delivery fee the server will charge is
-// included (promo codes are only checked when the order is placed, and can only lower the total).
+// included. Checkout obtains an authoritative server quote before the customer confirms.
 export function calculateTotals(
   cart: CartItem[],
   prices: Map<string, number>,

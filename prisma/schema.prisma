@@ -12,6 +12,7 @@ model Product {
   name           String
   description    String      @default("")
   category       String
+  condition      String      @default("new")
   gender         String      @default("Unisex")
   brand          String      @default("Boys & Girlz")
   season         String      @default("All season")
@@ -128,6 +129,7 @@ model Order {
   id           String      @id @default(cuid())
   number       Int         @unique @default(autoincrement())
   requestKey   String      @unique @map("request_key")
+  requestFingerprint String? @map("request_fingerprint")
   channel      String
   status       String
   customerId   String?     @map("customer_id")

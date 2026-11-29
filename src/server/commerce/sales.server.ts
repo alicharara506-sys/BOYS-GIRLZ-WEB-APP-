@@ -1,5 +1,8 @@
 import { finalPrice } from "../../domain/pricing";
-import { Prisma } from "@prisma/client";
+import { deliveryFeeCents } from "../../domain/delivery";
+import { createHash, randomInt } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { Prisma, type Customer } from "@prisma/client";
 import { db } from "./db.server";
 import {
   allocate,
@@ -10,6 +13,7 @@ import {
   type Settings,
 } from "./rules";
 import { cashEvent, journal, paymentAccount, type Tx } from "./ledger.server";
+import { offersVariant, saleQuantityLimit } from "../../domain/saleAvailability";
 
 export async function atomic<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -22,10 +26,19 @@ export async function atomic<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === "P2034" &&
+        (error.code === "P2034" ||
+          (error.code === "P2002" &&
+            (/request_key|requestKey/.test(String(error.meta?.target || "")) ||
+              ["Order", "Return"].includes(
+                String(error.meta?.modelName || ""),
+              )))) &&
         attempt < 3
-      )
+      ) {
+        // Give competing writers time to commit before opening a fresh snapshot.
+        // Bounded jitter prevents repeated immediate retries from colliding again.
+        await delay(25 * 2 ** attempt + randomInt(0, 26));
         continue;
+      }
       throw error;
     }
   }
@@ -45,13 +58,10 @@ export const fullOrder = {
 export async function createSale(raw: SaleInput) {
   return atomic((tx) => sell(tx, raw));
 }
-export async function sell(tx: Tx, raw: SaleInput) {
+// Both quotation and placement use this calculation inside a Serializable transaction.
+// Quoting performs no customer, promotion, stock or accounting writes.
+export async function priceSale(tx: Tx, raw: SaleInput) {
   const input = saleSchema.parse(raw);
-  const existing = await tx.order.findUnique({
-    where: { requestKey: input.requestKey },
-    include: fullOrder,
-  });
-  if (existing) return existing;
   const config = await settings(tx);
   if (
     new Set(
@@ -68,7 +78,7 @@ export async function sell(tx: Tx, raw: SaleInput) {
       },
       active: true,
     },
-    include: { product: true },
+    include: { product: { include: { colorDetails: true } } },
   });
   const lines = input.items.map((item) => {
     if (!item.variantId) {
@@ -95,13 +105,11 @@ export async function sell(tx: Tx, raw: SaleInput) {
       };
     }
     const variant = variants.find((v) => v.id === item.variantId);
-    if (
-      !variant ||
-      variant.product.archived ||
-      (input.channel === "online" &&
-        variant.product.visibility !== "website_and_pos")
-    )
+    const online = input.channel === "online";
+    if (!variant || !offersVariant(variant.product, variant.color, online))
       throw new CommerceError("One of these products is unavailable.");
+    if (item.quantity > saleQuantityLimit(variant.stock, online))
+      throw new CommerceError("The selected quantity is no longer available.");
     const price = finalPrice(
       input.channel === "online"
         ? variant.product.onlinePrice
@@ -137,6 +145,7 @@ export async function sell(tx: Tx, raw: SaleInput) {
     input.discountType === "percent"
       ? Math.round((afterLines * input.discount) / 100)
       : input.discount;
+  const discountBeforePromo = whole;
   let promoCode = "";
   if (input.promoCode) {
     const promo = await tx.promo.findUnique({
@@ -157,16 +166,7 @@ export async function sell(tx: Tx, raw: SaleInput) {
         ? Math.round((afterLines * promo.amount) / 100)
         : promo.amount;
     promoCode = promo.code;
-    await tx.promo.update({
-      where: { code: promo.code },
-      data: { used: { increment: 1 } },
-    });
   }
-  const customer = input.customerId
-    ? await tx.customer.findUnique({ where: { id: input.customerId } })
-    : null;
-  if (input.customerId && !customer)
-    throw new CommerceError("Customer not found.");
   // Loyalty points are switched off: nothing is redeemed (or earned, below).
   input.pointsUsed = 0;
   const loyaltyValue = 0;
@@ -186,10 +186,17 @@ export async function sell(tx: Tx, raw: SaleInput) {
   const net = afterLines - whole;
   const shipping =
     input.channel === "online"
-      ? (input.shipping ?? (config.freeShippingEnabled !== false && net >= config.freeShipping ? 0 : config.shipping))
+      ? deliveryFeeCents(net, config)
       : 0;
   // Owner confirmed no tax. The tax account is retained for a future tax configuration.
   const total = net + shipping;
+  if (input.channel === "online" && promoCode) {
+    const goodsWithoutPromo = afterLines - discountBeforePromo;
+    if (total > goodsWithoutPromo + deliveryFeeCents(goodsWithoutPromo, config))
+      throw new CommerceError(
+        "This promotion would increase your total because delivery becomes payable. Remove the code or add items to keep free delivery.",
+      );
+  }
   const cost = lines.reduce(
     (sum, line) => sum + line.quantity * (line.unitCost || 0),
     0,
@@ -202,6 +209,77 @@ export async function sell(tx: Tx, raw: SaleInput) {
     throw new CommerceError(
       "This sale exceeds the supported total. Split it into smaller sales.",
     );
+  return {
+    input,
+    config,
+    variants,
+    lines,
+    subtotal,
+    net,
+    shipping,
+    total,
+    cost,
+    promoCode,
+    loyaltyValue,
+  };
+}
+
+export function saleFingerprint(raw: SaleInput) {
+  return createHash("sha256")
+    .update(JSON.stringify(saleSchema.parse(raw)))
+    .digest("hex");
+}
+
+export async function sell(
+  tx: Tx,
+  raw: SaleInput,
+  context?: {
+    fingerprint: string;
+    confirm: (priced: Awaited<ReturnType<typeof priceSale>>) => void;
+    resolveCustomer?: () => Promise<Customer>;
+  },
+) {
+  const parsed = saleSchema.parse(raw);
+  const fingerprint = context?.fingerprint || saleFingerprint(raw);
+  const existing = await tx.order.findUnique({
+    where: { requestKey: parsed.requestKey },
+    include: fullOrder,
+  });
+  if (existing) {
+    if (existing.requestFingerprint !== fingerprint)
+      throw new CommerceError(
+        "This request key was already used for a different order.",
+        409,
+      );
+    return existing;
+  }
+  const priced = await priceSale(tx, parsed);
+  context?.confirm(priced);
+  const {
+    input,
+    config,
+    variants,
+    lines,
+    subtotal,
+    net,
+    shipping,
+    total,
+    cost,
+    promoCode,
+    loyaltyValue,
+  } = priced;
+  const customer = context?.resolveCustomer
+    ? await context.resolveCustomer()
+    : input.customerId
+      ? await tx.customer.findUnique({ where: { id: input.customerId } })
+      : null;
+  if (input.customerId && !customer)
+    throw new CommerceError("Customer not found.");
+  if (promoCode)
+    await tx.promo.update({
+      where: { code: promoCode },
+      data: { used: { increment: 1 } },
+    });
   const paid = input.payments.reduce((sum, payment) => sum + payment.amount, 0);
   if ((input.channel === "pos" && paid !== total) || paid > total)
     throw new CommerceError(
@@ -236,8 +314,14 @@ export async function sell(tx: Tx, raw: SaleInput) {
   const order = await tx.order.create({
     data: {
       requestKey: input.requestKey,
-      paymentMethod:input.payments.length>1?"split":input.payments[0]?.method||input.paymentMethod||(input.channel==="online"?"cash_on_delivery":"cash"),
-      shopId:variants[0]?.product.shopId,
+      requestFingerprint: fingerprint,
+      paymentMethod:
+        input.payments.length > 1
+          ? "split"
+          : input.payments[0]?.method ||
+            input.paymentMethod ||
+            (input.channel === "online" ? "cash_on_delivery" : "cash"),
+      shopId: variants[0]?.product.shopId,
       channel: input.channel,
       status:
         paid === total
@@ -247,7 +331,10 @@ export async function sell(tx: Tx, raw: SaleInput) {
           : "pending",
       customerId: customer?.id,
       // Online orders keep the name typed at checkout; the POS uses the selected customer's.
-      customerName: input.channel === "online" ? input.customerName : customer?.name || input.customerName,
+      customerName:
+        input.channel === "online"
+          ? input.customerName
+          : customer?.name || input.customerName,
       phone: input.phone || customer?.phone || "",
       address: input.address || customer?.address || "",
       subtotal,
@@ -278,7 +365,10 @@ export async function sell(tx: Tx, raw: SaleInput) {
     // Online orders can only take what is on the shelf. The POS may still sell below zero, since
     // the item is physically in the customer's hands (see docs/commerce-admin.md).
     const changed = await tx.variant.updateMany({
-      where: input.channel === "online" ? { id: line.variantId, stock: { gte: line.quantity } } : { id: line.variantId },
+      where:
+        input.channel === "online"
+          ? { id: line.variantId, stock: { gte: line.quantity } }
+          : { id: line.variantId },
       data: { stock: { decrement: line.quantity } },
     });
     if (!changed.count)
@@ -339,137 +429,146 @@ export async function updateOnlineOrder(
   carrier: string,
   method: string,
 ) {
-  return atomic(async (tx) => {
-    const order = await tx.order.findUnique({
-      where: { id },
-      include: fullOrder,
+  return atomic((tx) =>
+    transitionOnlineOrder(tx, id, status, tracking, carrier, method),
+  );
+}
+
+export async function transitionOnlineOrder(
+  tx: Tx,
+  id: string,
+  status: string,
+  tracking: string,
+  carrier: string,
+  method: string,
+) {
+  const order = await tx.order.findUnique({
+    where: { id },
+    include: fullOrder,
+  });
+  if (!order || order.channel !== "online")
+    throw new CommerceError("Online order not found.");
+  // Order status is the durable idempotency guard even when no valued journal exists.
+  if (order.status === status) {
+    if (order.tracking === tracking && order.carrier === carrier) return order;
+    return tx.order.update({ where: { id }, data: { tracking, carrier }, include: fullOrder });
+  }
+  const allowed: Record<string, string[]> = {
+    pending: ["paid", "cancelled"],
+    paid: ["packed", "cancelled"],
+    packed: ["shipped", "cancelled"],
+    shipped: ["delivered", "cancelled"],
+    delivered: [],
+    cancelled: [],
+    returned: [],
+  };
+  // COD can progress through fulfillment before collecting money at delivery.
+  if (order.status === "pending" && status === "packed")
+    allowed.pending.push("packed");
+  if (
+    !(allowed[order.status] || []).includes(status) &&
+    status !== order.status
+  )
+    throw new CommerceError("This order cannot move to that status.");
+  const paid = order.payments.reduce((sum, p) => sum + p.amount, 0);
+  if ((status === "paid" || status === "delivered") && paid < order.total) {
+    if (!["cash", "whish"].includes(method))
+      throw new CommerceError("Choose the collected payment method.");
+    const amount = order.total - paid;
+    const drawer =
+      method === "cash" ? await cashEvent(tx, 0, "COD collection", true) : null;
+    await tx.payment.create({
+      data: {
+        orderId: id,
+        method,
+        amount,
+        reference: "Owner confirmed collection",
+        drawerId: drawer?.id,
+      },
     });
-    if (!order || order.channel !== "online")
-      throw new CommerceError("Online order not found.");
-    const allowed: Record<string, string[]> = {
-      pending: ["paid", "cancelled"],
-      paid: ["packed", "cancelled"],
-      packed: ["shipped", "cancelled"],
-      shipped: ["delivered", "cancelled"],
-      delivered: [],
-      cancelled: [],
-      returned: [],
-    };
-    // COD can progress through fulfillment before collecting money at delivery.
-    if (order.status === "pending" && status === "packed")
-      allowed.pending.push("packed");
-    if (
-      !(allowed[order.status] || []).includes(status) &&
-      status !== order.status
-    )
-      throw new CommerceError("This order cannot move to that status.");
-    const paid = order.payments.reduce((sum, p) => sum + p.amount, 0);
-    if ((status === "paid" || status === "delivered") && paid < order.total) {
-      if (!["cash", "whish"].includes(method))
-        throw new CommerceError("Choose the collected payment method.");
-      const amount = order.total - paid;
-      const drawer =
-        method === "cash"
-          ? await cashEvent(tx, 0, "COD collection", true)
-          : null;
-      await tx.payment.create({
+    await journal(tx, `collection:${id}`, `Collection BG-${order.number}`, [
+      { accountId: paymentAccount(method), debit: amount },
+      { accountId: "1100", credit: amount },
+    ]);
+  }
+  if (status === "cancelled") {
+    if (order.returns.length)
+      throw new CommerceError("An order with returns cannot be cancelled.");
+    for (const line of order.items) {
+      if (!line.variantId) continue;
+      const variant = await tx.variant.findUniqueOrThrow({
+        where: { id: line.variantId },
+      });
+      const averageCost =
+        variant.stock <= 0
+          ? line.unitCost || 0
+          : Math.round(
+              (variant.stock * variant.averageCost +
+                line.quantity * (line.unitCost || 0)) /
+                (variant.stock + line.quantity),
+            );
+      await tx.variant.update({
+        where: { id: line.variantId },
+        data: { stock: { increment: line.quantity }, averageCost },
+      });
+      await tx.stockMovement.create({
         data: {
-          orderId: id,
-          method,
-          amount,
-          reference: "Owner confirmed collection",
-          drawerId: drawer?.id,
+          variantId: line.variantId,
+          quantity: line.quantity,
+          reason: "Cancelled order",
+          reference: id,
         },
       });
-      await journal(tx, `collection:${id}`, `Collection BG-${order.number}`, [
-        { accountId: paymentAccount(method), debit: amount },
-        { accountId: "1100", credit: amount },
-      ]);
     }
-    if (status === "cancelled") {
-      if (order.returns.length)
-        throw new CommerceError("An order with returns cannot be cancelled.");
-      for (const line of order.items) {
-        if (!line.variantId) continue;
-        const variant = await tx.variant.findUniqueOrThrow({
-          where: { id: line.variantId },
-        });
-        const averageCost =
-          variant.stock <= 0
-            ? line.unitCost || 0
-            : Math.round(
-                (variant.stock * variant.averageCost +
-                  line.quantity * (line.unitCost || 0)) /
-                  (variant.stock + line.quantity),
-              );
-        await tx.variant.update({
-          where: { id: line.variantId },
-          data: { stock: { increment: line.quantity }, averageCost },
-        });
-        await tx.stockMovement.create({
-          data: {
-            variantId: line.variantId,
-            quantity: line.quantity,
-            reason: "Cancelled order",
-            reference: id,
-          },
-        });
-      }
-      for (const payment of order.payments) {
-        if (payment.method === "cash")
-          await cashEvent(
-            tx,
-            -payment.amount,
-            `Refund BG-${order.number}`,
-            true,
-          );
-        if (payment.method === "credit" && order.customerId)
-          await tx.customer.update({
-            where: { id: order.customerId },
-            data: { credit: { increment: payment.amount } },
-          });
-        if (payment.method === "gift")
-          await tx.giftCard.update({
-            where: { code: payment.reference.toUpperCase() },
-            data: { balance: { increment: payment.amount } },
-          });
-      }
-      await journal(tx, `cancel:${id}`, `Cancel BG-${order.number}`, [
-        { accountId: "4010", debit: order.total - order.shipping },
-        { accountId: "4020", debit: order.shipping },
-        { accountId: "1100", credit: order.total - paid },
-        ...order.payments.map((p) => ({
-          accountId: paymentAccount(p.method),
-          credit: p.amount,
-        })),
-        { accountId: "1200", debit: order.cost },
-        { accountId: "5000", credit: order.cost },
-      ]);
-      if (order.customerId) {
+    for (const payment of order.payments) {
+      if (payment.method === "cash")
+        await cashEvent(tx, -payment.amount, `Refund BG-${order.number}`, true);
+      if (payment.method === "credit" && order.customerId)
         await tx.customer.update({
           where: { id: order.customerId },
-          data: {
-            points: { increment: order.pointsUsed - order.pointsEarned },
-          },
+          data: { credit: { increment: payment.amount } },
         });
-        await tx.loyaltyEntry.create({
-          data: {
-            customerId: order.customerId,
-            points: order.pointsUsed - order.pointsEarned,
-            reason: `Cancelled BG-${order.number}`,
-          },
-        });
-      }
-      if (order.promoCode)
-        await tx.promo.update({
-          where: { code: order.promoCode },
-          data: { used: { decrement: 1 } },
+      if (payment.method === "gift")
+        await tx.giftCard.update({
+          where: { code: payment.reference.toUpperCase() },
+          data: { balance: { increment: payment.amount } },
         });
     }
-    return tx.order.update({
-      where: { id },
-      data: { status, tracking, carrier },
-    });
+    await journal(tx, `cancel:${id}`, `Cancel BG-${order.number}`, [
+      { accountId: "4010", debit: order.total - order.shipping },
+      { accountId: "4020", debit: order.shipping },
+      { accountId: "1100", credit: order.total - paid },
+      ...order.payments.map((p) => ({
+        accountId: paymentAccount(p.method),
+        credit: p.amount,
+      })),
+      { accountId: "1200", debit: order.cost },
+      { accountId: "5000", credit: order.cost },
+    ]);
+    if (order.customerId) {
+      await tx.customer.update({
+        where: { id: order.customerId },
+        data: {
+          points: { increment: order.pointsUsed - order.pointsEarned },
+        },
+      });
+      await tx.loyaltyEntry.create({
+        data: {
+          customerId: order.customerId,
+          points: order.pointsUsed - order.pointsEarned,
+          reason: `Cancelled BG-${order.number}`,
+        },
+      });
+    }
+    if (order.promoCode)
+      await tx.promo.update({
+        where: { code: order.promoCode },
+        data: { used: { decrement: 1 } },
+      });
+  }
+  return tx.order.update({
+    where: { id },
+    data: { status, tracking, carrier },
   });
 }
 
@@ -483,6 +582,37 @@ export async function returnItems(
     reason: string;
   },
 ) {
+  if (input.requestKey) {
+    const existing = await tx.return.findUnique({
+      where: { requestKey: input.requestKey },
+      include: { lines: true },
+    });
+    if (existing) {
+      const lineKey = (
+        lines: { lineId: string; quantity: number; restock: boolean }[],
+      ) =>
+        JSON.stringify(
+          lines
+            .map(({ lineId, quantity, restock }) => ({
+              lineId,
+              quantity,
+              restock,
+            }))
+            .sort((a, b) => a.lineId.localeCompare(b.lineId)),
+        );
+      if (
+        existing.orderId !== input.orderId ||
+        existing.method !== input.method ||
+        existing.reason !== input.reason ||
+        lineKey(existing.lines) !== lineKey(input.items)
+      )
+        throw new CommerceError(
+          "This request key was already used for a different return.",
+          409,
+        );
+      return existing;
+    }
+  }
   const order = await tx.order.findUnique({
     where: { id: input.orderId },
     include: fullOrder,
@@ -560,11 +690,14 @@ export async function returnItems(
       const variant = await tx.variant.findUniqueOrThrow({
         where: { id: item.line.variantId },
       });
-      const averageCost = variant.stock<=0 ? (item.line.unitCost||0) : Math.round(
-        (variant.stock * variant.averageCost +
-          item.quantity * (item.line.unitCost || 0)) /
-          (variant.stock + item.quantity),
-      );
+      const averageCost =
+        variant.stock <= 0
+          ? item.line.unitCost || 0
+          : Math.round(
+              (variant.stock * variant.averageCost +
+                item.quantity * (item.line.unitCost || 0)) /
+                (variant.stock + item.quantity),
+            );
       await tx.variant.update({
         where: { id: item.line.variantId },
         data: { stock: { increment: item.quantity }, averageCost },

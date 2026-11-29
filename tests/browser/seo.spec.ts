@@ -1,9 +1,9 @@
 import { test, expect } from "@playwright/test";
 
 test("SSR metadata, language alternates and utility exclusions are present without JS", async ({ request }) => {
-  const actionOnly = await request.get("/newsletter");
-  expect(actionOnly.status()).toBe(404);
-  expect(actionOnly.headers()["x-robots-tag"]).toBe("noindex, nofollow");
+  const removedNewsletter = await request.get("/newsletter");
+  expect(removedNewsletter.status()).toBe(404);
+  expect(await removedNewsletter.text()).toContain('name="robots" content="noindex, follow"');
   for (const path of ["/", "/about", "/brands", "/faq", "/help/shipping", "/category/toys", "/cart", "/product/everyday-overshirt"]) {
     for (const language of ["en", "ar"]) {
       const url = `${path}${language === "ar" ? "?lang=ar" : ""}`;
@@ -17,7 +17,19 @@ test("SSR metadata, language alternates and utility exclusions are present witho
       expect(html.match(/<h1[\s>]/g)?.length).toBe(1);
       if (path !== "/") expect(html).toContain("BreadcrumbList");
       if (path === "/cart" || path.startsWith("/product/")) expect(html).toContain('content="noindex, follow"');
-      expect(html).not.toContain('"@type":"ClothingStore"');
+      const schemas = Array.from(html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g),
+        ([, json]) => JSON.parse(json)).flatMap((schema) => schema["@graph"] || [schema]);
+      const shop = schemas.find((schema) => schema["@type"] === "ClothingStore");
+      expect(shop, path).toMatchObject({
+        "@type": "ClothingStore", name: "Boys & Girlz",
+        address: { "@type": "PostalAddress", addressCountry: "LB" },
+      });
+      expect(shop.address.streetAddress, path).toBeTruthy();
+      expect(shop.address.addressLocality, path).toBeTruthy();
+      if (shop.geo) {
+        expect(Math.abs(shop.geo.latitude), path).toBeLessThanOrEqual(90);
+        expect(Math.abs(shop.geo.longitude), path).toBeLessThanOrEqual(180);
+      }
     }
   }
 });

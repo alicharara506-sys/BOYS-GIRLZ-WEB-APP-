@@ -26,7 +26,6 @@ export default function Favorites() {
   const sectionRef = useRef<HTMLElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  const switching = useRef(false);
   const visibleProducts = featured.filter((product) =>
     filter === "All" ||
     (filter === "Baby" ? product.category === "Unisex" : product.category === filter),
@@ -57,31 +56,23 @@ export default function Favorites() {
         y: 24, opacity: 0, duration: 0.7, ease: "power3.out", stagger: 0.08,
         scrollTrigger: { trigger: section, start: "top 85%", once: true },
       });
-      gsap.from(".favorites-grid > .pc", {
-        y: 60, opacity: 0, scale: 0.96, duration: 0.9, ease: "back.out(1.3)", stagger: 0.08,
-        scrollTrigger: { trigger: ".favorites-grid", start: "top 88%", once: true },
-      });
     }, section);
     return () => ctx.revert();
   }, [reduceMotion]);
 
-  // After a switch, the new set of cards rises in.
+  // Filtering stays synchronous; interrupted animations cannot keep retained cards hidden.
+  const resultKey = visibleProducts.map((product) => product.id).join(",");
   useLayoutEffect(() => {
-    if (!switching.current || !gridRef.current) return;
-    switching.current = false;
-    gsap.fromTo(gridRef.current.children,
-      { y: 28, opacity: 0, scale: 0.96 },
-      { y: 0, opacity: 1, scale: 1, duration: 0.6, ease: "back.out(1.4)", stagger: 0.07, clearProps: "transform,opacity" });
-  }, [filter]);
+    const grid = gridRef.current;
+    if (reduceMotion || !grid?.children.length) return;
+    const context = gsap.context(() => {
+      gsap.fromTo(grid.children, { y: 20 }, { y: 0, duration: 0.4, ease: "power2.out", stagger: 0.05, clearProps: "transform,opacity" });
+    }, grid);
+    return () => context.revert();
+  }, [resultKey, reduceMotion]);
 
   const choose = (next: Filter) => {
-    if (next === filter) return;
-    const cards = gridRef.current?.children;
-    if (reduceMotion || !cards?.length) return setFilter(next);
-    gsap.to(cards, {
-      y: -12, opacity: 0, scale: 0.97, duration: 0.2, ease: "power2.in", stagger: 0.03,
-      onComplete: () => { switching.current = true; setFilter(next); },
-    });
+    setFilter(next);
   };
 
   return <section ref={sectionRef} className="favorites page-width" aria-labelledby="favorites-heading">

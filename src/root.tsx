@@ -6,6 +6,7 @@ import Analytics from "./components/Analytics";
 import { Link } from "./components/LocalizedLink";
 import { CatalogProvider } from "./state/Catalog";
 import { products as previewProducts } from "./data/products";
+import { routePathname } from "./domain/routePathname.mjs";
 
 import { commerceEnabled } from "./server/commerce/db.server";
 import { storefrontCatalog } from "./server/commerce/queries.server";
@@ -18,8 +19,7 @@ import { FlyToBag, RouteEffects } from "./components/MotionEffects";
 import { FloatingWhatsApp } from "./components/WhatsAppLink";
 import { business } from "./config/business";
 import { LocaleProvider, useLocale, type Language } from "./i18n/Locale";
-import type { LoaderFunctionArgs, ShouldRevalidateFunctionArgs } from "react-router";
-import type { Route } from "./+types/root";
+import type { LoaderFunctionArgs, ShouldRevalidateFunctionArgs, MetaFunction } from "react-router";
 import "@fontsource/quicksand/500.css";
 import "@fontsource/quicksand/600.css";
 import "@fontsource/quicksand/700.css";
@@ -48,7 +48,7 @@ import "./product.css";
 import "./tones.css";
 import "./brands.css";
 
-export const meta: Route.MetaFunction = ({ location }) => buildPageMeta(location.pathname, new URLSearchParams(location.search).get("lang") === "ar" ? "ar" : "en");
+export const meta: MetaFunction = ({ location }) => buildPageMeta(location.pathname, new URLSearchParams(location.search).get("lang") === "ar" ? "ar" : "en");
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -65,7 +65,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (next.href !== url.href && request.method === "GET") throw redirect(next.href, 308);
   const language: Language = url.searchParams.get("lang") === "ar" ? "ar" : "en";
 
-  const admin = url.pathname.startsWith("/admin");
+  const admin = /^\/admin(?:\/|$)/i.test(routePathname(url.pathname));
   const [managed, site] = await Promise.all([admin ? { enabled: true, products: [] } : storefrontCatalog(), storefrontSite()]);
   return { language, delivery: site.delivery, menu: site.menu, categories: site.categories, catalog: managed.enabled ? managed.products : previewProducts, managedCatalog: managed.enabled, commerceMode: commerceEnabled(), supabase: {url:process.env.SUPABASE_URL||"",key:process.env.SUPABASE_ANON_KEY||""} };
 }
@@ -86,6 +86,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <Meta />
         <Links />
         {import.meta.env.VITE_GOOGLE_SITE_VERIFICATION && <meta name="google-site-verification" content={import.meta.env.VITE_GOOGLE_SITE_VERIFICATION} />}
@@ -105,7 +106,6 @@ function Shell() {
   const { notice } = useStore();
   const { t } = useLocale();
   const { pathname } = useLocation();
-  if (pathname === "/admin" || pathname.startsWith("/admin/")) return <Outlet />;
   return (
     <>
       <a className="skip-link" href="#main">{t("Skip to content")}</a>
@@ -126,7 +126,9 @@ function Shell() {
 
 export default function Root() {
   const root = useRouteLoaderData<typeof loader>("root");
-  return <CatalogProvider products={root?.catalog || previewProducts}><StoreProvider><Shell /></StoreProvider></CatalogProvider>;
+  const { pathname } = useLocation();
+  const admin = /^\/admin(?:\/|$)/i.test(routePathname(pathname));
+  return <CatalogProvider products={root?.catalog || previewProducts}>{admin ? <Outlet /> : <StoreProvider><Shell /></StoreProvider>}</CatalogProvider>;
 }
 
 export function ErrorBoundary() {

@@ -1,7 +1,12 @@
-// The storefront plays its full animation on every device. Many Android phones ask for reduced
-// motion whenever power saving is on, which used to leave the site still on them, so that request
-// is no longer followed. Components keep calling this hook so the choice stays in one place:
-// returning the media query's value here would bring reduced motion back.
+import { useSyncExternalStore } from "react";
+
+const query = "(prefers-reduced-motion: reduce)";
+const subscribe = (onChange: () => void) => {
+  const media = window.matchMedia(query);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+};
+
 export function useReducedMotion() {
-  return false;
+  return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => true);
 }

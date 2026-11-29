@@ -23,7 +23,7 @@ const SIZES = SIZE_ORDER;
 const STARTER_SWATCHES = ["#e6afb3", "#9bbbd7", "#f5f1e8", "#b6c8b4", "#e7c777", "#2b2b2b"];
 const STEPS = ["Color type", "Details", "Colors", "Review"];
 
-type Photo = { id: string; preview: string; url?: string; file?: string; status: "uploading" | "done" | "error"; progress: number; error?: string };
+type Photo = { id: string; preview: string; url?: string; file?: string; status: "uploading" | "done" | "error"; progress: number; error?: string; removalError?: string };
 // sizes: null means the color comes in every size of the product; a list means only those.
 type ColorCard = { key: string; name: string; nameAr: string; hex: string; photos: Photo[]; available: boolean; sizes: string[] | null };
 
@@ -52,14 +52,23 @@ function sendPhoto(file: File, token: string, onProgress: (percent: number) => v
   });
 }
 // Deletes photos uploaded here but never saved with a product (the server keeps any in use).
-function discardPhotos(files: string[], token: string) {
-  for (const file of files) {
+async function discardPhotos(files: string[], token: string): Promise<{ file: string; error: string }[]> {
+  const results = await Promise.all([...new Set(files)].map(async (file) => {
     const body = new FormData();
     body.set("csrfToken", token);
     body.set("intent", "remove");
     body.set("file", file);
-    void fetch("/admin/media", { method: "POST", body }).catch(() => undefined);
-  }
+    try {
+      const response = await fetch("/admin/media", { method: "POST", body });
+      const reply = await response.json() as { removed?: boolean; error?: string };
+      // `false` means a saved product still uses this photo, so the server safely retained it.
+      if (!response.ok || typeof reply.removed !== "boolean") throw new Error(reply.error || "The photo could not be removed.");
+      return null;
+    } catch (error) {
+      return { file, error: error instanceof Error ? error.message : "The photo could not be removed." };
+    }
+  }));
+  return results.filter((result): result is { file: string; error: string } => result !== null);
 }
 
 type ProductRow = CommerceSnapshot["products"][number];
@@ -114,9 +123,15 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
   const [colors, setColors] = useState<ColorCard[]>(start?.colors ?? [newColor(0)]);
   const [issues, setIssues] = useState<ColorDraftIssue[]>([]);
   const [announce, setAnnounce] = useState("");
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [mediaError, setMediaError] = useState("");
   const headingRef = useRef<HTMLHeadingElement>(null);
   const saved = useRef(false);
   const live = useRef(colors);
+  const mounted = useRef(true);
+  const mediaWorking = useRef(false);
+  const uploads = useRef(new Map<string, Promise<void>>());
+  const sessionFiles = useRef(new Set<string>());
   live.current = colors;
   const saving = cmd.busy;
 
@@ -130,25 +145,72 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
     }
   }, [cmd.data, onCreated]);
   // Leaving without saving removes this session's uploads and frees their previews.
-  useEffect(() => () => {
-    for (const color of live.current) for (const photo of color.photos) if (photo.preview.startsWith("blob:")) URL.revokeObjectURL(photo.preview);
-    if (!saved.current) discardPhotos(live.current.flatMap((c) => c.photos.map((p) => p.file || "")).filter(Boolean), token);
+  useEffect(() => {
+    mounted.current = true;
+    const files = sessionFiles.current;
+    return () => {
+      mounted.current = false;
+      for (const color of live.current) for (const photo of color.photos) if (photo.preview.startsWith("blob:")) URL.revokeObjectURL(photo.preview);
+      if (!saved.current) void discardPhotos([...files], token).then((failures) => {
+        if (failures.length) console.error("Product photo cleanup failed after leaving the editor.", failures);
+      });
+    };
   }, [token]);
 
   const dirty = editing || Boolean(mode || basics.name || colors.some((c) => c.name || c.photos.length));
-  const close = () => {
-    if (saving) return;
-    if (dirty && !saved.current && !window.confirm(editing ? "Close without saving your changes?" : "Discard this product? Nothing has been saved yet.")) return;
-    onClose();
+  const changeColors = (change: (all: ColorCard[]) => ColorCard[]) => {
+    const next = change(live.current);
+    live.current = next;
+    if (mounted.current) setColors(next);
   };
   const updateColor = (key: string, change: Partial<ColorCard> | ((c: ColorCard) => Partial<ColorCard>)) =>
-    setColors((all) => all.map((c) => (c.key === key ? { ...c, ...(typeof change === "function" ? change(c) : change) } : c)));
+    changeColors((all) => all.map((c) => (c.key === key ? { ...c, ...(typeof change === "function" ? change(c) : change) } : c)));
   const updatePhoto = (key: string, id: string, change: Partial<Photo>) =>
     updateColor(key, (c) => ({ photos: c.photos.map((p) => (p.id === id ? { ...p, ...change } : p)) }));
+  const beginCleanup = () => {
+    if (saving || mediaWorking.current) return false;
+    mediaWorking.current = true;
+    setMediaBusy(true);
+    setMediaError("");
+    return true;
+  };
+  const finishCleanup = () => {
+    mediaWorking.current = false;
+    if (mounted.current) setMediaBusy(false);
+  };
+  const forgetPhoto = (key: string, photo: Photo) => {
+    if (photo.preview.startsWith("blob:")) URL.revokeObjectURL(photo.preview);
+    updateColor(key, (c) => ({ photos: c.photos.filter((p) => p.id !== photo.id) }));
+  };
+  const close = async () => {
+    if (saving || mediaWorking.current) return;
+    if (dirty && !saved.current && !window.confirm(editing ? "Close without saving your changes?" : "Discard this product? Nothing has been saved yet.")) return;
+    if (saved.current) return onClose();
+    if (!beginCleanup()) return;
+    try {
+      await Promise.all(uploads.current.values());
+      const files = [...sessionFiles.current];
+      const failures = await discardPhotos(files, token);
+      for (const color of live.current) for (const photo of color.photos) {
+        if (!photo.file || !files.includes(photo.file)) continue;
+        const failure = failures.find((item) => item.file === photo.file);
+        if (failure) updatePhoto(color.key, photo.id, { removalError: failure.error });
+        else {
+          sessionFiles.current.delete(photo.file);
+          forgetPhoto(color.key, photo);
+        }
+      }
+      if (!mounted.current) return;
+      if (failures.length) setMediaError(`Some photos could not be removed. Press Cancel to retry cleanup. ${failures[0].error}`);
+      else onClose();
+    } finally {
+      finishCleanup();
+    }
+  };
 
   const addPhotos = (color: ColorCard, files: FileList | null) => {
-    if (!files?.length) return;
-    const room = MAX_IMAGES_PER_COLOR - color.photos.length;
+    if (!files?.length || mediaWorking.current || saving) return;
+    const room = MAX_IMAGES_PER_COLOR - (live.current.find((c) => c.key === color.key)?.photos.length ?? 0);
     const picked = Array.from(files).slice(0, Math.max(0, room));
     const rejected: string[] = [];
     if (files.length > room) rejected.push(`Only ${MAX_IMAGES_PER_COLOR} photos per color.`);
@@ -158,22 +220,51 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
       const photo: Photo = { id: uid(), preview: URL.createObjectURL(file), status: "uploading", progress: 0 };
       updateColor(color.key, (c) => ({ photos: [...c.photos, photo] }));
       setAnnounce(`Uploading ${file.name}`);
-      sendPhoto(file, token, (progress) => updatePhoto(color.key, photo.id, { progress }))
-        .then(({ url, file: stored }) => {
+      const pending = sendPhoto(file, token, (progress) => { if (mounted.current) updatePhoto(color.key, photo.id, { progress }); })
+        .then(async ({ url, file: stored }) => {
+          sessionFiles.current.add(stored);
+          if (!mounted.current) {
+            if (!saved.current) {
+              const failures = await discardPhotos([stored], token);
+              if (failures.length) console.error("Late product upload cleanup failed after leaving the editor.", failures);
+              else sessionFiles.current.delete(stored);
+            }
+            return;
+          }
           updatePhoto(color.key, photo.id, { url, file: stored, status: "done", progress: 100 });
           setAnnounce(`${file.name} uploaded`);
         })
         .catch((error: Error) => {
+          if (!mounted.current) return;
           updatePhoto(color.key, photo.id, { status: "error", error: error.message });
           setAnnounce(`${file.name} failed: ${error.message}`);
-        });
+        })
+        .finally(() => uploads.current.delete(photo.id));
+      uploads.current.set(photo.id, pending);
     }
     if (rejected.length) setAnnounce(rejected.join(" "));
   };
-  const removePhoto = (color: ColorCard, photo: Photo) => {
-    if (photo.preview.startsWith("blob:")) URL.revokeObjectURL(photo.preview);
-    if (photo.file) discardPhotos([photo.file], token);
-    updateColor(color.key, (c) => ({ photos: c.photos.filter((p) => p.id !== photo.id) }));
+  const discardPhoto = async (key: string, id: string) => {
+    await uploads.current.get(id);
+    const photo = live.current.find((c) => c.key === key)?.photos.find((p) => p.id === id);
+    if (!photo) return true;
+    if (photo.file) {
+      const failures = await discardPhotos([photo.file], token);
+      if (failures.length) {
+        if (mounted.current) {
+          updatePhoto(key, id, { removalError: failures[0].error });
+          setMediaError(`The photo was kept because removal failed. Retry removal below. ${failures[0].error}`);
+        }
+        return false;
+      }
+      sessionFiles.current.delete(photo.file);
+    }
+    forgetPhoto(key, photo);
+    return true;
+  };
+  const removePhoto = async (color: ColorCard, photo: Photo) => {
+    if (!beginCleanup()) return;
+    try { await discardPhoto(color.key, photo.id); } finally { finishCleanup(); }
   };
   const movePhoto = (color: ColorCard, from: number, to: number) =>
     updateColor(color.key, (c) => {
@@ -182,9 +273,15 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
       photos.splice(to, 0, moved);
       return { photos };
     });
-  const removeColor = (color: ColorCard) => {
-    discardPhotos(color.photos.map((p) => p.file || "").filter(Boolean), token);
-    setColors((all) => all.filter((c) => c.key !== color.key));
+  const discardColor = async (color: ColorCard) => {
+    const removed = await Promise.all(color.photos.map((photo) => discardPhoto(color.key, photo.id)));
+    if (removed.some((success) => !success)) return false;
+    changeColors((all) => all.filter((c) => c.key !== color.key));
+    return true;
+  };
+  const removeColor = async (color: ColorCard) => {
+    if (!beginCleanup()) return;
+    try { await discardColor(color); } finally { finishCleanup(); }
   };
 
   // The product's sizes in shop order; each color comes in all of them unless narrowed.
@@ -205,6 +302,7 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
     if (target >= 1 && !mode) return [{ field: "mode", message: "Choose One Color or Multiple Colors." }];
     if (target >= 2) { const found = validateBasics(basics); if (found.length) return found; }
     if (target >= 3) {
+      if (mediaWorking.current) return [{ field: "colors", message: "Wait for photo cleanup to finish." }];
       if (uploading) return [{ field: "colors", message: "Wait for the photos to finish uploading." }];
       if (failedUploads) return [{ field: "colors", message: "Remove or re-add the photos that failed to upload." }];
       return validateColors(mode!, colorDetails, productSizes);
@@ -217,11 +315,17 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
     if (found.length) { setAnnounce(found[0].message); return; }
     setStep(target);
   };
-  const chooseMode = (next: ColorMode) => {
-    setMode(next);
-    if (next === "single" && colors.length > 1) {
-      if (!window.confirm("Keep only the first color? The other colors and their photos will be removed.")) return setMode("multiple");
-      colors.slice(1).forEach(removeColor);
+  const chooseMode = async (next: ColorMode) => {
+    if (saving || mediaWorking.current) return;
+    if (next === "single" && live.current.length > 1) {
+      if (!window.confirm("Keep only the first color? The other colors and their photos will be removed.")) return;
+      if (!beginCleanup()) return;
+      try {
+        const removed = await Promise.all(live.current.slice(1).map(discardColor));
+        if (removed.every(Boolean) && mounted.current) setMode(next);
+      } finally { finishCleanup(); }
+    } else {
+      setMode(next);
     }
   };
   const create = () => {
@@ -276,10 +380,13 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
       <p className="sr-only" role="status" aria-live="polite">{announce}</p>
       {issues.length > 0 && <div className="co-alert error" role="alert">{issues[0].message}{issues.length > 1 ? ` (+${issues.length - 1} more)` : ""}</div>}
       {cmd.data?.error && <div className="co-alert error" role="alert">{cmd.data.error}</div>}
+      {mediaError && <div className="co-alert error" role="alert">{mediaError}</div>}
+      {mediaBusy && <p role="status">Waiting for uploads and removing photos…</p>}
 
+      <fieldset disabled={saving || mediaBusy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       {step === 0 && <section className="apm-step">
         <h3 ref={headingRef} tabIndex={-1}>How many colors does this item come in?</h3>
-        <div className="apm-choice" role="radiogroup" aria-label="Color type">
+        <div className="apm-choice" role="group" aria-label="Color type">
           <ChoiceCard selected={mode === "single"} onSelect={() => chooseMode("single")} icon={<Palette size={26} />} title="One color" body="The item comes in a single color. You add that one color and its photos." />
           <ChoiceCard selected={mode === "multiple"} onSelect={() => chooseMode("multiple")} icon={<Layers size={26} />} title="Multiple colors" body="The same item in several colors, at the same price. Each color gets its own photos and stock status." />
         </div>
@@ -330,7 +437,7 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
             productSizes={productSizes} error={issue(`colors.${index}`)} onChange={(change) => updateColor(color.key, change)} onPhotos={(files) => addPhotos(color, files)}
             onRemovePhoto={(photo) => removePhoto(color, photo)} onMovePhoto={(from, to) => movePhoto(color, from, to)} onRemove={() => removeColor(color)} />)}
         </div>
-        {mode === "multiple" && colors.length < MAX_COLORS && <button type="button" className="co-button apm-add-color" onClick={() => setColors((all) => [...all, newColor(all.length)])}>
+        {mode === "multiple" && colors.length < MAX_COLORS && <button type="button" className="co-button apm-add-color" onClick={() => changeColors((all) => [...all, newColor(all.length)])}>
           <Plus size={17} /> Add another color
         </button>}
         {issue("colors") && !issues[0].field.startsWith("colors.") && <p className="apm-error">{issue("colors")}</p>}
@@ -368,6 +475,7 @@ export function AddProductModal({ data, product, onClose, onCreated }: { data: C
           ? <button type="button" className="co-button primary" onClick={() => goTo(step + 1)} disabled={step === 2 && uploading}>{step === 2 && uploading ? <><LoaderCircle size={16} className="apm-spin" /> Uploading…</> : <>Next <ArrowRight size={16} /></>}</button>
           : <button type="button" className="co-button primary" onClick={create} disabled={saving || Boolean(cmd.data?.success)}>{saving ? <><LoaderCircle size={16} className="apm-spin" /> Creating…</> : <><Check size={16} /> {editing ? "Save changes" : "Create product"}</>}</button>}
       </div>
+      </fieldset>
     </Modal>
   );
 }
@@ -381,7 +489,7 @@ function margin(basics: ProductBasics): string {
 }
 
 function ChoiceCard({ selected, onSelect, icon, title, body }: { selected: boolean; onSelect: () => void; icon: ReactNode; title: string; body: string }) {
-  return <button type="button" role="radio" aria-checked={selected} className={`apm-choice-card ${selected ? "is-selected" : ""}`} onClick={onSelect}>
+  return <button type="button" aria-pressed={selected} className={`apm-choice-card ${selected ? "is-selected" : ""}`} onClick={onSelect}>
     <span className="apm-choice-icon" aria-hidden="true">{icon}</span>
     <strong>{title}</strong><span>{body}</span>
     {selected && <Check size={18} className="apm-choice-tick" aria-hidden="true" />}
@@ -411,9 +519,9 @@ function ColorEditor({ color, index, single, canRemove, productSizes, error, onC
         </div>
       </div>
       <div className="co-field"><span id={`${color.key}-stock`}>Online availability</span>
-        <div className="apm-toggle" role="radiogroup" aria-labelledby={`${color.key}-stock`}>
-          <button type="button" role="radio" aria-checked={color.available} className={color.available ? "is-on" : ""} onClick={() => onChange({ available: true })}>Available</button>
-          <button type="button" role="radio" aria-checked={!color.available} className={!color.available ? "is-on is-out" : ""} onClick={() => onChange({ available: false })}>Out of stock</button>
+        <div className="apm-toggle" role="group" aria-labelledby={`${color.key}-stock`}>
+          <button type="button" aria-pressed={color.available} className={color.available ? "is-on" : ""} onClick={() => onChange({ available: true })}>Available</button>
+          <button type="button" aria-pressed={!color.available} className={!color.available ? "is-on is-out" : ""} onClick={() => onChange({ available: false })}>Out of stock</button>
         </div>
       </div>
     </div>
@@ -436,11 +544,12 @@ function ColorEditor({ color, index, single, canRemove, productSizes, error, onC
         {i === 0 && <span className="apm-cover"><Star size={11} aria-hidden="true" /> Cover</span>}
         {photo.status === "uploading" && <span className="apm-progress" role="progressbar" aria-label={`Uploading ${label} photo ${i + 1}`} aria-valuenow={photo.progress} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${photo.progress}%` }} /></span>}
         {photo.status === "error" && <figcaption className="apm-error">{photo.error}</figcaption>}
+        {photo.removalError && <figcaption className="apm-error" role="alert">Removal failed: {photo.removalError}</figcaption>}
         <div className="apm-photo-tools">
           {i > 0 && photo.status === "done" && <button type="button" onClick={() => onMovePhoto(i, 0)} aria-label={`Make photo ${i + 1} the cover`}><Star size={14} /></button>}
           {i > 0 && <button type="button" onClick={() => onMovePhoto(i, i - 1)} aria-label={`Move photo ${i + 1} earlier`}><ChevronLeft size={14} /></button>}
           {i < color.photos.length - 1 && <button type="button" onClick={() => onMovePhoto(i, i + 1)} aria-label={`Move photo ${i + 1} later`}><ChevronRight size={14} /></button>}
-          <button type="button" onClick={() => onRemovePhoto(photo)} aria-label={`Remove photo ${i + 1}`}><Trash2 size={14} /></button>
+          <button type="button" onClick={() => onRemovePhoto(photo)} aria-label={`${photo.removalError ? "Retry removing" : "Remove"} photo ${i + 1}`}><Trash2 size={14} /></button>
         </div>
       </figure>)}
       {color.photos.length < MAX_IMAGES_PER_COLOR && <label className="apm-drop">

@@ -6,7 +6,9 @@ test("Arabic switch persists, server renders RTL, and core shopping remains usab
   await page.getByRole("button", { name: "Switch to Arabic" }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "ar");
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
-  await expect(page.getByRole("heading", { name: "ملابس صغيرة، لفرحة كبيرة." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "ملابس أطفال وألعاب في لبنان" })).toBeVisible();
+  await expect(page.locator(".bh-title")).toBeVisible();
+  await expect(page.locator(".bh-title")).toContainText("ملابس صغيرة، لفرحة كبيرة.");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
   await page.getByRole("link", { name: "أولاد" }).first().click();

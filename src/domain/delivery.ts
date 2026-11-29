@@ -13,8 +13,20 @@ export const DEFAULT_DELIVERY: DeliveryRule = { fee: 5, freeFrom: 99 };
 // promo discount (when free delivery is on), otherwise the flat fee. An empty bag costs nothing.
 export function deliveryFee(amount: number, rule: DeliveryRule): number {
   if (amount <= 0) return 0;
-  if (rule.freeFrom !== null && amount >= rule.freeFrom) return 0;
-  return rule.fee;
+  return deliveryFeeCents(Math.round(amount * 100), {
+    shipping: Math.round(rule.fee * 100),
+    freeShipping: Math.round((rule.freeFrom ?? 0) * 100),
+    freeShippingEnabled: rule.freeFrom !== null,
+  }) / 100;
+}
+
+// A nonempty order can have zero-value goods; its configured delivery still applies.
+// Both the server and owner preview use cents, without a second threshold calculation.
+export function deliveryFeeCents(amount: number, settings: { shipping?: unknown; freeShipping?: unknown; freeShippingEnabled?: unknown }): number {
+  const rule = deliveryRuleFromSettings(settings);
+  return rule.freeFrom !== null && amount >= Math.round(rule.freeFrom * 100)
+    ? 0
+    : Math.round(rule.fee * 100);
 }
 
 export function deliveryRuleFromSettings(settings: { shipping?: unknown; freeShipping?: unknown; freeShippingEnabled?: unknown }): DeliveryRule {

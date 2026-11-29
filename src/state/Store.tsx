@@ -33,7 +33,7 @@ interface Store extends StoreState {
     color?: string,
     quantity?: number,
     element?: HTMLElement,
-  ) => void;
+  ) => boolean;
   toggleWish: (id: string) => void;
   count: number;
   totals: ReturnType<typeof calculateTotals>;
@@ -93,7 +93,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     element?: HTMLElement,
   ) => {
     const current = productById(p.id);
-    if (!current || !canAddToCart(current, size, color)) return;
+    if (!current || !canAddToCart(current, size, color)) {
+      notify(t("This selection is no longer available. Please choose another size or color."));
+      return false;
+    }
     dispatch({ type: "ADD", item: { productId: p.id, size, color, quantity } });
     notify(language === "ar" ? `أُضيف ${t(p.name)} إلى السلّة` : `${p.name} added to your bag`);
     if (element && !current.imageUrl)
@@ -102,6 +105,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           detail: { rect: element.getBoundingClientRect(), image: p.image },
         }),
       );
+    return true;
   };
   const toggleWish = (id: string) => {
     if (!productById(id)) return;

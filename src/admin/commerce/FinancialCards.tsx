@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useFetcher } from "react-router";
 import type { CommerceSnapshot } from "../../server/commerce/queries.server";
 import { financials } from "../../domain/financials";
+import { businessDate } from "../../domain/businessDate";
 import { usd } from "./ui";
 function Metric({
   name,
@@ -9,7 +11,7 @@ function Metric({
   name: keyof ReturnType<typeof financials>;
   data: CommerceSnapshot;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessDate();
   const [period, setPeriod] = useState("month");
   const [from, setFrom] = useState(today.slice(0, 7) + "-01");
   const [to, setTo] = useState(today);
@@ -17,17 +19,32 @@ function Metric({
     period === "today"
       ? today
       : period === "week"
-        ? new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10)
+        ? businessDate(new Date(Date.now() - 6 * 86400000))
         : period === "month"
           ? today.slice(0, 7) + "-01"
           : from;
-  const value = financials(
-    data.orders,
-    data.expenses,
-    data.liabilities,
-    start,
-    period === "custom" ? to : today,
-  )[name];
+  const end = period === "custom" ? to : today;
+  const metrics = useFetcher<{
+    values?: ReturnType<typeof financials>;
+    from?: string;
+    to?: string;
+    error?: string;
+  }>();
+  const { load } = metrics;
+  useEffect(() => {
+    if (start <= end && (start !== data.report.from || end !== data.report.to))
+      load(
+        `/admin/financial-metrics?from=${encodeURIComponent(start)}&to=${encodeURIComponent(end)}`,
+      );
+  }, [start, end, data.report.from, data.report.to, load]);
+  const current =
+    metrics.data?.from === start && metrics.data.to === end
+      ? metrics.data.values
+      : start === data.report.from && end === data.report.to
+        ? data.metrics
+        : null;
+  const value =
+    name === "Liabilities" ? data.metrics.Liabilities : current?.[name];
   return (
     <article className="co-kpi">
       <div>
@@ -42,7 +59,14 @@ function Metric({
           ))}
         </select>
       </div>
-      <strong>{usd(value)}</strong>
+      <strong aria-busy={metrics.state !== "idle"}>
+        {metrics.data?.error ||
+          (start > end
+            ? "Choose a valid range"
+            : value === undefined
+              ? "Loading…"
+              : usd(value))}
+      </strong>
       {period === "custom" && (
         <div className="co-two">
           <input
@@ -62,7 +86,7 @@ function Metric({
       <small>
         {name === "Liabilities"
           ? "Currently outstanding"
-          : `${start} — ${period === "custom" ? to : today}`}
+          : `${start} — ${end} · UTC journal dates`}
       </small>
     </article>
   );

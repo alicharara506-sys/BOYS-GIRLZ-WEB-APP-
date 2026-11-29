@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "../components/LocalizedLink";
 import { useLocation, useSearchParams } from "react-router-dom";
 import {
@@ -19,6 +19,7 @@ import {
   colorHex,
   money,
   matchesCategory,
+  newestFirst,
   type Category,
 } from "../data/products";
 import { useCatalog } from "../state/Catalog";
@@ -35,6 +36,7 @@ import { useCountUp } from "../hooks/useCountUp";
 import { sortSizes } from "../domain/productColors";
 import { linkCount, linkLabel, matchesLink, useSiteMenu } from "../state/siteMenu";
 import { customCategorySeo } from "../config/seo";
+import { matchesAvailableVariant } from "../state/storeCore";
 
 gsap.registerPlugin(ScrollTrigger);
 function GenderIcon({ kind }: { kind: "boys" | "girls" }) {
@@ -68,15 +70,16 @@ const sortOptions = [
 // A filter group that folds open and closed smoothly.
 function FilterSection({ title, extra, children, defaultOpen = true }: { title: string; extra?: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
+  const bodyId = useId();
   return <fieldset className={`filter-section ${open ? "is-open" : ""}`}>
     <legend className="sr-only">{title}</legend>
     <div className="filter-section-head">
-      <button type="button" className="filter-section-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      <button type="button" className="filter-section-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)}>
         {title} <ChevronDown size={16} aria-hidden="true" />
       </button>
       {extra}
     </div>
-    <div className="filter-section-body"><div>{children}</div></div>
+    <div id={bodyId} className="filter-section-body" inert={!open} aria-hidden={!open}><div>{children}</div></div>
   </fieldset>;
 }
 
@@ -85,22 +88,30 @@ function SortMenu({ value, onChange }: { value: string; onChange: (value: string
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
     const close = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      if (ref.current?.contains(document.activeElement)) {
+        event.preventDefault();
+        triggerRef.current?.focus();
+      }
+    };
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", escape); };
   }, [open]);
   const current = sortOptions.find(([key]) => key === value) || sortOptions[0];
   return <div className={`sort-menu ${open ? "is-open" : ""}`} ref={ref}>
-    <button type="button" className="sort-trigger" aria-haspopup="true" aria-expanded={open} aria-label={t("Sort products")} onClick={() => setOpen((v) => !v)}>
+    <button ref={triggerRef} type="button" className="sort-trigger" aria-expanded={open} aria-label={t("Sort products")} onClick={() => setOpen((v) => !v)}>
       <ArrowUpDown size={15} aria-hidden="true" /> <span>{t(current[1])}</span> <ChevronDown size={15} aria-hidden="true" />
     </button>
-    {open && <div className="sort-options" role="menu">
-      {sortOptions.map(([key, label]) => <button key={key} type="button" role="menuitemradio" aria-checked={key === value} className={key === value ? "active" : ""}
-        onClick={() => { onChange(key); setOpen(false); }}>
+    {open && <div className="sort-options" role="group" aria-label={t("Sort products")}>
+      {sortOptions.map(([key, label]) => <button key={key} type="button" aria-pressed={key === value} className={key === value ? "active" : ""}
+        onClick={() => { onChange(key); setOpen(false); triggerRef.current?.focus(); }}>
         {t(label)} {key === value && <Check size={15} aria-hidden="true" />}
       </button>)}
     </div>}
@@ -148,8 +159,7 @@ export default function Shop() {
       (p) =>
         (customCategory ? p.productType === customCategory.name : !activeCategories.length || activeCategories.some((active) => matchesCategory(p, active))) &&
         p.price <= max &&
-        (!size || p.sizes.includes(size)) &&
-        (!color || p.colors.includes(color)) &&
+        (!(size || color) || matchesAvailableVariant(p, size, color)) &&
         (!sale || (p.condition === "new" && p.originalPrice)) &&
         (!brand || p.brand === brand) &&
         `${p.name} ${p.category} ${t(p.name)} ${t(p.category)}`.toLowerCase().includes(query.toLowerCase()),
@@ -160,7 +170,7 @@ export default function Shop() {
         : sort === "price-desc"
           ? b.price - a.price
           : sort === "newest"
-              ? Number(b.isNew) - Number(a.isNew)
+              ? newestFirst(a, b)
               : 0,
     );
   })();
@@ -179,17 +189,19 @@ export default function Shop() {
   chipParams.delete("category");
   const chipSearch = chipParams.toString() ? `?${chipParams}` : "";
   const priceFill = Math.max(0, Math.min(100, ((max - 10) / (priceCeiling - 10)) * 100));
-  const filters = (
+  const availableColors = [...new Set(products.flatMap((product) => product.colors.filter((option) => matchesAvailableVariant(product, "", option))))].sort((a, b) => a.localeCompare(b));
+  const hexOf = (option: string) => products.flatMap((product) => product.colorVariants || []).find((entry) => entry.name === option)?.hex || colorHex[option] || "#c8c8c8";
+  const filters = (surface: "desktop" | "mobile") => (
     <div className="filter-content">
       <div className="filter-title">
         <h3>{t("A little more you")}</h3>
         <button onClick={reset}>{t("Reset")}</button>
       </div>
       <FilterSection title={t("Price range")}>
-        <label htmlFor="max-price">{t("Up to")} <bdi>${max}</bdi></label>
+        <label htmlFor={`max-price-${surface}`}>{t("Up to")} <bdi>${max}</bdi></label>
         <div className="price-slider" style={{ "--fill": `${priceFill}%` } as CSSProperties}>
           <input
-            id="max-price"
+            id={`max-price-${surface}`}
             aria-label={t("Maximum price")}
             type="range"
             min="10"
@@ -206,9 +218,9 @@ export default function Shop() {
         </div>
       </FilterSection>
       <FilterSection title={t("Size")}>
-        <div className="size-chips" role="radiogroup" aria-label={t("Filter by size")}>
+        <div className="size-chips" role="group" aria-label={t("Filter by size")}>
           {["", ...sortSizes([...new Set(products.flatMap((p) => p.sizes))])].map((option) => (
-            <button key={option || "all"} type="button" role="radio" aria-checked={size === option}
+            <button key={option || "all"} type="button" aria-pressed={size === option}
               className={size === option ? "active" : ""} onClick={() => updateParam("size", option)}>
               {t(option || "All sizes")}
             </button>
@@ -221,14 +233,14 @@ export default function Shop() {
         </button>
       )}>
         <div className="filter-colors">
-          {Object.entries(colorHex).map(([c, hex]) => (
+          {availableColors.map((c) => (
             <button
               key={c}
               className={color === c ? "selected" : ""}
               onClick={() => updateParam("color", color === c ? "" : c)}
               aria-label={language === "ar" ? `تصفية اللون ${t(c)}` : `Filter ${c}`}
               aria-pressed={color === c}
-              style={{ "--swatch": hex } as CSSProperties}
+              style={{ "--swatch": hexOf(c) } as CSSProperties}
             >
               <i />
               <span>{t(c)}</span>
@@ -263,23 +275,16 @@ export default function Shop() {
   ];
   const shownCount = Math.round(useCountUp(result.length));
   const resultKey = result.map((p) => p.id).join(",");
-  // The cards rise in as they scroll into view, and again whenever the results change.
-  const firstRender = useRef(true);
+  // Results remain visible even if a scroll observer never fires or a tween is interrupted.
   useLayoutEffect(() => {
     const grid = gridRef.current;
     if (!grid || reduceMotion) return;
     const cards = Array.from(grid.children) as HTMLElement[];
-    if (firstRender.current) {
-      firstRender.current = false;
-      const triggers = ScrollTrigger.batch(cards, {
-        start: "top 92%", once: true,
-        onEnter: (batch) => gsap.fromTo(batch, { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.7, ease: "power3.out", stagger: 0.07, clearProps: "transform,opacity" }),
-      });
-      gsap.set(cards.filter((card) => card.getBoundingClientRect().top > window.innerHeight * 0.92), { opacity: 0 });
-      return () => triggers.forEach((trigger) => trigger.kill());
-    }
-    const tween = gsap.fromTo(cards.slice(0, 12), { y: 26, opacity: 0, scale: 0.97 }, { y: 0, opacity: 1, scale: 1, duration: 0.55, ease: "back.out(1.4)", stagger: 0.045, clearProps: "transform,opacity" });
-    return () => { tween.kill(); };
+    if (!cards.length) return;
+    const context = gsap.context(() => {
+      gsap.fromTo(cards, { y: 18 }, { y: 0, duration: 0.4, ease: "power2.out", stagger: { each: 0.02, amount: 0.3 }, clearProps: "transform,opacity" });
+    }, grid);
+    return () => context.revert();
   }, [resultKey, reduceMotion]);
   const title = brand
     ? brand
@@ -348,7 +353,7 @@ export default function Shop() {
       </nav>
       <div className="shop-layout">
         <aside className="desktop-filters" aria-label={t("Product filters")}>
-          {filters}
+          {filters("desktop")}
         </aside>
         <div className="shop-results">
           <div className="shop-toolbar">
@@ -430,7 +435,7 @@ export default function Shop() {
         drawer
         className="filter-sheet"
       >
-        {mobile && filters}
+        {mobile && filters("mobile")}
         <button
           className="btn btn-blue filter-apply"
           onClick={() => setMobile(false)}
@@ -450,14 +455,17 @@ export function Wishlist() {
   const reduceMotion = useReducedMotion();
   const gridRef = useRef<HTMLDivElement>(null);
   const saved = products.filter((p) => wishlist.includes(p.id));
+  const resultKey = saved.map((product) => product.id).join(",");
   const total = saved.reduce((sum, p) => sum + p.price, 0);
   const shownTotal = useCountUp(total);
   useLayoutEffect(() => {
     const grid = gridRef.current;
-    if (!grid || reduceMotion) return;
-    const tween = gsap.fromTo(grid.children, { y: 40, opacity: 0, scale: .96 }, { y: 0, opacity: 1, scale: 1, duration: .7, ease: "back.out(1.4)", stagger: .07, clearProps: "transform,opacity" });
-    return () => { tween.kill(); };
-  }, [reduceMotion]);
+    if (!grid?.children.length || reduceMotion) return;
+    const context = gsap.context(() => {
+      gsap.fromTo(grid.children, { y: 40, scale: .96 }, { y: 0, scale: 1, duration: .7, ease: "back.out(1.4)", stagger: .07, clearProps: "transform,opacity" });
+    }, grid);
+    return () => context.revert();
+  }, [resultKey, reduceMotion]);
   return (
     <div className="wish-page">
       <section className="contact-hero page-width">

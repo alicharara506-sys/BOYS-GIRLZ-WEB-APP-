@@ -101,8 +101,12 @@ html[dir="rtl"] .hdr .desktop-nav > a.active::after { background: linear-gradien
 }
 @media (max-width: 760px) {
   .hdr .hdr-inner { height: 68px; gap: 8px; }
+  /* A fixed logo must yield space to the controls on narrow phones; otherwise
+     the header widens the mobile viewport and exposes a blank edge by the footer. */
+  .hdr .logo { flex-shrink: 1; min-width: 0; }
+  .hdr .nav-icons { flex: none; }
   .hdr.is-scrolled .hdr-inner { height: 60px; width: calc(100% - 20px); }
-  .hdr .brand-logo-image { width: 120px; height: 40px; }
+  .hdr .brand-logo-image { width: 120px; max-width: 100%; min-width: 0; height: 40px; }
   .hdr.is-scrolled .brand-logo-image { width: 112px; height: 38px; }
   .hdr.is-scrolled .hdr-shell { width: calc(100% - 16px); transform: translateY(8px); border-radius: 18px; }
 }

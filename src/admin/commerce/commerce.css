@@ -323,6 +323,13 @@
   max-width: 1720px;
   margin: auto;
 }
+.co-interactive {
+  display: contents;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
 .co-page-head {
   display: flex;
   justify-content: space-between;
@@ -1995,6 +2002,8 @@
   }
   .co-modal-backdrop {
     position: static;
+    min-height: 0;
+    backdrop-filter: none;
     padding: 0;
     background: white;
     display: block;
@@ -2010,10 +2019,20 @@
   .co-main:has(.co-modal-backdrop) > :not(.co-modal-backdrop) {
     display: none !important;
   }
+  body:has(> .co-modal-backdrop) > :not(.co-modal-backdrop),
+  .co-modal-backdrop[inert] {
+    display: none !important;
+  }
   .co-label-sheet {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
   }
   .co-label {
+    width: max-content;
+    min-width: min(54mm, 100%);
+    max-width: 100%;
+    overflow-wrap: anywhere;
     break-inside: avoid;
   }
   .co-app input,
@@ -2057,11 +2076,17 @@
    bottom so they stay in reach. Logical properties keep it correct right-to-left. */
 .co-head-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .co-modal.co-modal-wizard { width: min(860px, 100%); display: flex; flex-direction: column; padding: 0; }
+/* Keep the modal chrome intact; only the current step scrolls in a short window. */
+.co-modal-wizard > .co-panel-head, .co-modal-wizard > .co-alert, .apm-steps, .apm-actions { flex-shrink: 0; }
+.co-modal-wizard > .co-panel-head > .co-icon { flex-shrink: 0; }
+/* Retain fieldset disabling while avoiding its anonymous box in the flex layout. */
+.co-modal-wizard > fieldset { display: contents; }
+.co-modal-wizard > .apm-step, .co-modal-wizard > fieldset > .apm-step { flex: 1 1 auto; min-height: 0; }
 .co-modal-wizard > .co-panel-head { padding: 20px 24px 12px; }
 .co-modal-wizard > .co-alert { margin: 0 24px 12px; }
 .apm-steps { display: flex; gap: 6px; margin: 0; padding: 0 24px 14px; list-style: none; overflow-x: auto; border-bottom: 1px solid var(--bng-tone-48); }
-.apm-steps li { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 999px; font-size: 12px; color: var(--bng-tone-124); white-space: nowrap; }
-.apm-steps li > span { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--bng-tone-48); font-size: 11px; font-weight: 700; }
+.apm-steps li { display: flex; flex: none; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 999px; font-size: 12px; color: var(--bng-tone-124); white-space: nowrap; }
+.apm-steps li > span { display: grid; flex: none; place-items: center; width: 22px; height: 22px; min-width: 22px; min-height: 22px; border-radius: 50%; border: 1px solid var(--bng-tone-48); font-size: 11px; font-weight: 700; }
 .apm-steps li.is-current { background: var(--bng-tone-55); color: var(--bng-tone-56); font-weight: 700; }
 .apm-steps li.is-current > span, .apm-steps li.is-done > span { background: var(--bng-tone-52); border-color: var(--bng-tone-52); color: var(--bng-tone-7); }
 .apm-step { padding: 20px 24px; overflow: auto; }

@@ -1,0 +1,30 @@
+import { Prisma } from "@prisma/client";
+import { normalizeVariantCode } from "../../domain/variantCodes";
+import type { Tx } from "./ledger.server";
+import { CommerceError } from "./rules";
+
+// Both fields can reach the scanner, including on a physical label kept after retirement.
+const variantAliases = Prisma.sql`
+  SELECT v.id, lower(regexp_replace(alias.value, '^[[:space:]]+|[[:space:]]+$', '', 'g')) AS code
+  FROM public.product_variants v
+  CROSS JOIN LATERAL (VALUES (v.sku), (v.barcode)) AS alias(value)
+`;
+
+export async function ambiguousVariantCodes(tx: Tx): Promise<string[]> {
+  const rows = await tx.$queryRaw<{ code: string }[]>(Prisma.sql`
+    SELECT code FROM (${variantAliases}) AS aliases
+    GROUP BY code HAVING count(DISTINCT id) > 1
+  `);
+  return rows.map(({ code }) => code);
+}
+
+export async function checkVariantCodes(tx: Tx, codes: string[], exceptId?: string) {
+  const keys = [...new Set(codes.map(normalizeVariantCode))];
+  const [conflict] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    SELECT id FROM (${variantAliases}) AS aliases
+    WHERE code IN (${Prisma.join(keys)})
+    ${exceptId ? Prisma.sql`AND id <> ${exceptId}` : Prisma.empty}
+    LIMIT 1
+  `);
+  if (conflict) throw new CommerceError("Another variant already uses this SKU or barcode.");
+}

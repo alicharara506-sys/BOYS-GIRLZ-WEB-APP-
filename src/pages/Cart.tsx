@@ -162,14 +162,14 @@ export function OrderSummary({
         <span>{totals.shipping ? <CountingMoney value={totals.shipping} /> : t("FREE")}</span>
       </div>
       <div className="summary-total">
-        <span>{t("Total to pay on delivery")}</span>
+        <span>{t("Estimated total")}</span>
         <strong>
           <CountingMoney value={totals.total} /> <small>{t("USD")}</small>
         </strong>
       </div>
       {!checkout && (
         <>
-          <p className="small-muted">{t("Have a promo code? Enter it at checkout. It can only lower this total.")}</p>
+          <p className="small-muted">{t("Have a promo code? Enter it at checkout. Review the confirmed total including delivery before ordering.")}</p>
           <Link to="/checkout" className="bh-cta checkout-btn" onPointerMove={spotlight}>
             <span className="bh-cta-spot" aria-hidden="true" />
             <span className="bh-cta-shine" aria-hidden="true" />
@@ -177,7 +177,7 @@ export function OrderSummary({
             <span className="bh-cta-arrow" aria-hidden="true"><ArrowRight size={17} /></span>
           </Link>
           <p className="checkout-note trust-chip">
-            <LockKeyhole size={12} /> {t("Cash on Delivery only")}
+            <LockKeyhole size={12} /> {t("Cash on Delivery is available.")}
           </p>
           <WhatsAppOrderOption cart={cart} />
         </>

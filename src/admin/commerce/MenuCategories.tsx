@@ -35,9 +35,9 @@ function Categories({ data }: Props) {
   const cmd = useCommand();
   const counts = useMemo(() => {
     const map = new Map<string, number>();
-    for (const p of data.products) if (!p.archived && p.categoryId) map.set(p.categoryId, (map.get(p.categoryId) || 0) + 1);
+    for (const row of data.categoryCounts) if (row.id) map.set(row.id, row.count);
     return map;
-  }, [data.products]);
+  }, [data.categoryCounts]);
   const inMenu = new Set([...data.menu.shop, ...data.menu.top].filter((i) => i.kind === "category").map((i) => i.target));
   const remove = (category: Category) => {
     if (window.confirm(`Delete the category "${category.name}"? This can't be undone.`)) cmd.run("category-delete", { id: category.id });

@@ -27,6 +27,8 @@ import {
   removeFailedUpload,
 } from "../server/admin-media.server";
 import { CommerceError } from "../server/commerce/rules";
+import { QuoteChangedError } from "../server/commerce/adapters.server";
+import { routePathname } from "../domain/routePathname.mjs";
 import type { Route } from "./+types/admin";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
 export const meta: Route.MetaFunction = () => [
@@ -39,15 +41,14 @@ export function shouldRevalidate({
   formMethod,
   defaultShouldRevalidate,
 }: ShouldRevalidateFunctionArgs) {
-  // The admin shell shares one snapshot across all modules. Keep it while
-  // navigating between modules; mutations, filters, and explicit refreshes
-  // still follow React Router's normal revalidation behavior.
+  // Module snapshots contain only the requested working set. A path change
+  // must reload that module; filter changes and mutations also revalidate.
   if (
     currentUrl.pathname !== nextUrl.pathname &&
     currentUrl.search === nextUrl.search &&
     !formMethod
   )
-    return false;
+    return true;
   return defaultShouldRevalidate;
 }
 export const headers: Route.HeadersFunction = ({
@@ -61,7 +62,8 @@ export const headers: Route.HeadersFunction = ({
 };
 export async function loader({ request }: Route.LoaderArgs) {
   const url = new URL(request.url);
-  if (url.pathname === "/admin/login") {
+  const path = routePathname(url.pathname).replace(/\/+$/, "");
+  if (path.toLowerCase() === "/admin/login") {
     const state = await getLoginState(request);
     if (state.email) throw redirect("/admin", { headers: state.headers });
     return data(
@@ -70,7 +72,10 @@ export async function loader({ request }: Route.LoaderArgs) {
         ...state,
         headers: undefined,
         // Prefills the email on a local copy only; the live sign-in page never shows it.
-        localEmail: process.env.NODE_ENV === "production" ? "" : process.env.BNG_ADMIN_EMAIL || "",
+        localEmail:
+          process.env.NODE_ENV === "production"
+            ? ""
+            : process.env.BNG_ADMIN_EMAIL || "",
       },
       { headers: state.headers },
     );
@@ -82,6 +87,21 @@ export async function loader({ request }: Route.LoaderArgs) {
       snapshot: await commerceSnapshot(
         url.searchParams.get("from") || undefined,
         url.searchParams.get("to") || undefined,
+        {
+          section:
+            path
+              .slice("/admin".length)
+              .split("/")
+              .filter(Boolean)[0]
+              ?.toLowerCase() || "",
+          id: path.slice("/admin".length).split("/").filter(Boolean)[1],
+          page: Number(url.searchParams.get("page") || "1"),
+          query: url.searchParams.get("q") || "",
+          archived: url.searchParams.get("archived") === "1",
+          channel: url.searchParams.get("channel") || "all",
+          status: url.searchParams.get("status") || "all",
+          lowStock: url.searchParams.get("low") === "1",
+        },
       ),
       csrfToken: user.csrfToken,
       email: user.email,
@@ -90,11 +110,12 @@ export async function loader({ request }: Route.LoaderArgs) {
   );
 }
 export async function action({ request }: Route.ActionArgs) {
-  if (new URL(request.url).pathname === "/admin/logout")
-    return logoutAdmin(request);
+  const path = routePathname(new URL(request.url).pathname)
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  if (path === "/admin/logout") return logoutAdmin(request);
   const form = await readAdminForm(request);
-  if (new URL(request.url).pathname === "/admin/login")
-    return loginAdmin(request, form);
+  if (path === "/admin/login") return loginAdmin(request, form);
   const user = await requireAdminMutation(request, form);
   let uploaded: Awaited<ReturnType<typeof saveAdminImage>> = null;
   try {
@@ -105,6 +126,7 @@ export async function action({ request }: Route.ActionArgs) {
       if (uploaded) payload.imageUrl = uploaded.url;
     }
     const result = await runCommand(intent, payload);
+    if (intent === "sale-quote") return data({ result }, { headers: user.headers });
     // Settings, categories and the menu show on the website: refresh them right away.
     clearSiteCache();
     return data(
@@ -112,7 +134,20 @@ export async function action({ request }: Route.ActionArgs) {
       { headers: user.headers },
     );
   } catch (error) {
-    if (uploaded) await removeFailedUpload(uploaded.file);
+    if (error instanceof QuoteChangedError)
+      return data({ error: error.message, quote: error.quote }, { status: 409, headers: user.headers });
+    if (uploaded) {
+      try {
+        await removeFailedUpload(uploaded.file);
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: "failed_upload_cleanup",
+            requestId: request.headers.get("x-request-id"),
+          }),
+        );
+      }
+    }
     return data(
       {
         error:

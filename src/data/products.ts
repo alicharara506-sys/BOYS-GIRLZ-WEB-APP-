@@ -27,6 +27,7 @@ export interface Product {
   colors: string[];
   model: ModelKind;
   isNew: boolean;
+  createdAt?: string;
   description: string;
   // The product's brand, from the approved list in brands.ts; not yet assigned for any product.
   brand?: string;
@@ -38,6 +39,10 @@ export interface Product {
   // before color details existed have none and keep their single photo.
   colorMode?: ColorMode;
   colorVariants?: ProductColor[];
+}
+
+export function newestFirst(a: Pick<Product, "id" | "createdAt">, b: Pick<Product, "id" | "createdAt">): number {
+  return (Date.parse(b.createdAt || "") || 0) - (Date.parse(a.createdAt || "") || 0) || a.id.localeCompare(b.id);
 }
 export const categories: Category[] = [
   "Boys",
@@ -212,5 +217,5 @@ export const matchesCategory = (product: Product, category: Category) =>
   category === "Sale" ? product.condition === "new" && Boolean(product.originalPrice)
     : category === "Outlet" ? product.condition === "like-new"
       : category === "Boys" || category === "Girls" || category === "Unisex"
-        ? product.gender === category
+        ? product.gender === category && !["Toys", "Accessories", "Maternity"].includes(product.category)
         : product.category === category;

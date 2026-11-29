@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { ArrowUpRight, Search, Truck } from "lucide-react";
 import type { CommerceSnapshot } from "../../server/commerce/queries.server";
+import { finalPrice } from "../../domain/pricing";
+import { useAdminSearch } from "./ui";
 import {
   Badge,
   CommandForm,
@@ -19,17 +21,19 @@ import {
 } from "./ui";
 type Props = { data: CommerceSnapshot };
 export function Orders({ data }: Props) {
-  const [query, setQuery] = useState("");
-  const [channel, setChannel] = useState("all");
-  const [status, setStatus] = useState("all");
-  const orders = data.orders.filter(
-    (o) =>
-      (channel === "all" || o.channel === channel) &&
-      (status === "all" || o.status === status) &&
-      `${o.number} ${o.customerName} ${o.phone}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
+  const { params, setParams, query, setQuery } = useAdminSearch();
+  const channel = params.get("channel") || "all";
+  const status = params.get("status") || "all";
+  const setFilter = (key: string, value: string) =>
+    setParams(
+      (current) => {
+        current.set(key, value);
+        current.delete("page");
+        return current;
+      },
+      { replace: true },
+    );
+  const orders = data.orders;
   return (
     <>
       <div className="co-page-head">
@@ -61,7 +65,7 @@ export function Orders({ data }: Props) {
           <select
             aria-label="Sales channel"
             value={channel}
-            onChange={(e) => setChannel(e.target.value)}
+            onChange={(e) => setFilter("channel", e.target.value)}
           >
             <option value="all">All channels</option>
             <option value="pos">In-store</option>
@@ -70,7 +74,7 @@ export function Orders({ data }: Props) {
           <select
             aria-label="Order status"
             value={status}
-            onChange={(e) => setStatus(e.target.value)}
+            onChange={(e) => setFilter("status", e.target.value)}
           >
             {[
               "all",
@@ -180,9 +184,7 @@ export function OrderDetail({ data, id }: Props & { id: string }) {
             </span>
             <p>{data.settings.shopAddress}</p>
             <p>{data.settings.shopPhone}</p>
-            <Badge tone="amber">
-              {packing ? "PACKING SLIP" : "RECEIPT"}
-            </Badge>
+            <Badge tone="amber">{packing ? "PACKING SLIP" : "RECEIPT"}</Badge>
             <h2>BG-{String(order.number).padStart(6, "0")}</h2>
             <p>{new Date(order.createdAt).toLocaleString()}</p>
           </header>
@@ -343,7 +345,7 @@ export function OrderDetail({ data, id }: Props & { id: string }) {
             <Panel title="Need a different size?">
               <p>Look up this receipt to return or exchange items.</p>
               <Link
-                to={`/admin/returns?receipt=${order.number}`}
+                to={`/admin/returns?q=${order.number}`}
                 className="co-button"
               >
                 <Truck size={16} />
@@ -357,11 +359,21 @@ export function OrderDetail({ data, id }: Props & { id: string }) {
   );
 }
 export function Returns({ data }: Props) {
-  const initial =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("receipt") || ""
-      : "";
-  const [query, setQuery] = useState(initial);
+  const { params, setParams, query, setQuery } = useAdminSearch();
+  const receipt = params.get("receipt");
+  // Older receipt links use the same database lookup as a typed query.
+  useEffect(() => {
+    if (!receipt || params.get("q")) return;
+    setParams(
+      (current) => {
+        current.set("q", receipt);
+        current.delete("receipt");
+        current.delete("page");
+        return current;
+      },
+      { replace: true },
+    );
+  }, [receipt, params, setParams]);
   const [orderId, setOrderId] = useState("");
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [restock, setRestock] = useState(true);
@@ -379,13 +391,7 @@ export function Returns({ data }: Props) {
     }
   }, [cmd.data]);
   const order = data.orders.find((o) => o.id === orderId);
-  const candidates = data.orders.filter(
-    (o) =>
-      ["completed", "delivered"].includes(o.status) &&
-      `${o.number} ${o.customerName} ${o.phone}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
+  const candidates = data.orders;
   const eligible = order?.items.filter((l) => l.returned < l.quantity) || [];
   const refund = eligible.reduce(
     (s, l) =>
@@ -402,7 +408,9 @@ export function Returns({ data }: Props) {
       p.variants.filter((v) => v.stock > 0).map((v) => ({ ...v, product: p })),
     );
   const newVariant = variants.find((v) => v.id === replacement);
-  const exchangeCost = newVariant?.product.price || 0;
+  const exchangeCost = newVariant
+    ? finalPrice(newVariant.product.price, newVariant.product)
+    : 0;
   const availableCredit = refund + (order?.customer?.credit || 0);
   const useCredit = Math.min(exchangeCost, availableCredit);
   const difference = Math.max(0, exchangeCost - useCredit);
@@ -556,7 +564,7 @@ export function Returns({ data }: Props) {
             <button
               className="co-button primary"
               disabled={
-                !refund ||
+                !eligible.some((line) => (quantities[line.id] || 0) > 0) ||
                 !reason ||
                 cmd.busy ||
                 (!!replacement && method !== "credit")
@@ -590,7 +598,7 @@ export function Returns({ data }: Props) {
                     {variants.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.product.name} · {v.size} · {v.color} ·{" "}
-                        {usd(v.product.price)}
+                        {usd(finalPrice(v.product.price, v.product))}
                       </option>
                     ))}
                   </select>

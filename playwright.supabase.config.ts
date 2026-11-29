@@ -1,13 +1,16 @@
 import "dotenv/config";
 import { defineConfig } from "@playwright/test";
+import { enforceLocalTestEnvironment } from "./scripts/test-environment.mjs";
+const ready = enforceLocalTestEnvironment();
 export default defineConfig({
   testDir: "./tests/supabase-browser",
+  outputDir: "./test-results/owner",
   workers: 1,
   retries: 0,
   timeout: 180000,
   expect: { timeout: 25000 },
   webServer:
-    process.env.BNG_TEST_SUPABASE === "1"
+    ready
       ? {
           command: "node scripts/server.mjs",
           env: { PORT: "5482" },

@@ -1,6 +1,6 @@
 import { Link, NavLink, useNavigate } from "./LocalizedLink";
 import { useLocation } from "react-router-dom";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Search,
   Heart,
@@ -42,15 +42,19 @@ export function Modal({
 }) {
   const { language } = useLocale();
   const ref = useRef<HTMLDialogElement>(null);
+  const backdropDown = useRef(false);
   useEffect(() => {
     const d = ref.current;
+    const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (open && d && !d.open) d.showModal();
     if (!open && d?.open) d.close();
     if (open) {
       const old = document.body.style.overflow;
       document.body.style.overflow = "hidden";
       return () => {
+        if (d?.open) d.close();
         document.body.style.overflow = old;
+        if (returnFocus?.isConnected) returnFocus.focus();
       };
     }
   }, [open]);
@@ -59,9 +63,16 @@ export function Modal({
       ref={ref}
       className={`modal ${drawer ? "drawer" : ""} ${className}`}
       aria-label={title}
-      onCancel={onClose}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onPointerDown={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        backdropDown.current = event.target === event.currentTarget && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+      }}
       onClick={(e) => {
-        if (e.target === ref.current) onClose();
+        const box = e.currentTarget.getBoundingClientRect();
+        const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+        if (backdropDown.current && e.target === ref.current && outside) onClose();
+        backdropDown.current = false;
       }}
     >
       {/* A plain title, not an h2: every page renders these dialogs, and their titles shouldn't
@@ -108,7 +119,15 @@ export function Header() {
   const topLinks = site.top.filter(live);
   const { language, setLanguage, t } = useLocale();
   const { count, wishlist, setCartOpen } = useStore();
-  const [searchOpen, setSearchOpen] = useState(false);
+  const location = useLocation();
+  const searchRoute = `${location.pathname}${location.search}`;
+  const [searchState, setSearchState] = useState({ open: false, route: searchRoute });
+  const searchOpen = searchState.open && searchState.route === searchRoute;
+  const setSearchOpen = useCallback((open: boolean) => {
+    // Activation can arrive after history changes but before Router commits its new page.
+    // Read the address only in the event handler; this also keeps global hotkeys current.
+    setSearchState({ open, route: `${window.location.pathname}${window.location.search}` });
+  }, []);
   const [activeResult, setActiveResult] = useState(0);
   // ⌘K / Ctrl+K, or / outside a text field, opens search from anywhere.
   useEffect(() => {
@@ -121,11 +140,10 @@ export function Header() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [setSearchOpen]);
   const [mobile, setMobile] = useState(false);
   const [query, setQuery] = useState("");
   const moreRef = useRef<HTMLDetailsElement>(null);
-  const location = useLocation();
   const navigate = useNavigate();
   const [scrolled, setScrolled] = useState(false);
   const [hidden, setHidden] = useState(false);
@@ -173,9 +191,10 @@ export function Header() {
   const hidePill = () => pillRef.current?.classList.remove("is-visible");
   useEffect(() => {
     setMobile(false);
-    setSearchOpen(false);
+    // A delayed navigation effect must not close a search opened on the new route.
+    setSearchState((current) => current.route === searchRoute ? current : { open: false, route: searchRoute });
     if (moreRef.current) moreRef.current.open = false;
-  }, [location.pathname, location.search]);
+  }, [searchRoute]);
   useEffect(() => {
     const onOutside = (event: PointerEvent) => {
       if (moreRef.current && !moreRef.current.contains(event.target as Node)) moreRef.current.open = false;
@@ -312,6 +331,10 @@ export function Header() {
           <Search size={20} aria-hidden="true" />
           <input
             autoComplete="off"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={searchOpen}
+            aria-controls="search-suggestions"
             aria-label={t("Search product name or category")}
             placeholder={t("Try ‘romper’ or ‘toys’")}
             value={query}
@@ -325,7 +348,7 @@ export function Header() {
             autoFocus
           />
           <button type="button" className="palette-esc" aria-label={t("Close")} onClick={() => setSearchOpen(false)}><kbd>Esc</kbd></button>
-          <button className="icon-button palette-go" aria-label={t("Search all products")}>
+          <button type="button" className="icon-button palette-go" aria-label={t("Search all products")} onClick={() => { setSearchOpen(false); navigate(`/shop?q=${encodeURIComponent(query)}`); }}>
             <ArrowRight size={18} />
           </button>
         </form>
@@ -337,9 +360,10 @@ export function Header() {
         <p className="small-muted palette-count" aria-live="polite">
           {query ? language === "ar" ? `${results.length} اقتراحات` : `${results.length} suggestions` : t("A few little favorites")}
         </p>
-        <div className="search-results palette-results" role="listbox" aria-label={t("Search products")}>
+        {query.trim() && <Link className="glass-button" to={`/shop?q=${encodeURIComponent(query)}`} onClick={() => setSearchOpen(false)}>{t("View all matching results")} <ArrowRight size={15} /></Link>}
+        <div id="search-suggestions" className="search-results palette-results" role="listbox" aria-label={t("Search products")}>
           {results.map((p, index) => (
-            <Link key={`${query}-${p.id}`} id={`search-result-${index}`} role="option" aria-selected={query ? index === activeResult : undefined}
+            <Link key={`${query}-${p.id}`} id={`search-result-${index}`} role="option" aria-selected={index === activeResult} tabIndex={-1}
               className={query && index === activeResult ? "is-active" : ""} style={{ "--i": index } as CSSProperties}
               to={`/product/${p.id}`} onPointerEnter={() => setActiveResult(index)}>
               <ProductImage product={p} />

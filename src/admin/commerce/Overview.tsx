@@ -80,15 +80,15 @@ export function SalesChart({ data }: { data: CommerceSnapshot }) {
 // What needs the owner today, each linking to where it is handled. Shows only items that exist.
 function NeedsAttention({ data }: { data: CommerceSnapshot }) {
   const live = data.products.filter((p) => !p.archived);
-  const newOnline = data.orders.filter((o) => o.channel !== "pos" && o.status === "pending");
-  const toShip = data.orders.filter((o) => o.channel !== "pos" && (o.status === "paid" || o.status === "packed"));
+  const newOnline = data.attention.pending;
+  const toShip = data.attention.fulfillment;
   const noStock = live.filter((p) => p.variants.length > 0 && p.variants.every((v) => v.stock <= 0));
   const outColors = live.flatMap((p) => p.colorDetails.filter((c) => !c.available).map((c) => `${p.name} · ${c.name}`));
   const items: [boolean, string, string][] = [
-    [newOnline.length > 0, `${newOnline.length} new online order${newOnline.length === 1 ? "" : "s"} to confirm`, "/admin/orders"],
-    [toShip.length > 0, `${toShip.length} order${toShip.length === 1 ? "" : "s"} to pack or deliver`, "/admin/orders"],
-    [noStock.length > 0, `${noStock.length} product${noStock.length === 1 ? "" : "s"} with no stock entered: ${noStock.slice(0, 3).map((p) => p.name).join(", ")}${noStock.length > 3 ? "…" : ""}`, "/admin/inventory"],
-    [outColors.length > 0, `${outColors.length} color${outColors.length === 1 ? "" : "s"} marked out of stock: ${outColors.slice(0, 3).join(", ")}${outColors.length > 3 ? "…" : ""}`, "/admin/products"],
+    [newOnline > 0, `${newOnline} new online order${newOnline === 1 ? "" : "s"} to confirm`, "/admin/orders?status=pending"],
+    [toShip > 0, `${toShip} order${toShip === 1 ? "" : "s"} to pack or deliver`, "/admin/orders"],
+    [data.attention.outOfStock > 0, `${data.attention.outOfStock} product${data.attention.outOfStock === 1 ? "" : "s"} with no stock entered${noStock.length ? `: ${noStock.slice(0, 3).map((p) => p.name).join(", ")}` : ""}`, "/admin/inventory"],
+    [data.attention.disabledColors > 0, `${data.attention.disabledColors} color${data.attention.disabledColors === 1 ? "" : "s"} marked out of stock${outColors.length ? `: ${outColors.slice(0, 3).join(", ")}` : ""}`, "/admin/products"],
     [Boolean(data.settings.demo), "Testing workspace is on: new sales are marked as samples", "/admin/settings"],
   ];
   const shown = items.filter(([show]) => show);
@@ -121,6 +121,7 @@ export default function Overview({ data }: { data: CommerceSnapshot }) {
       </div>
       <NeedsAttention data={data} />
       <FinancialCards data={data} />
+      <p className="co-help">Financial cards follow UTC journal dates, including accepted COD receivables and dated refunds. Sales charts show completed orders by order date.</p>
       <div className="co-dashboard-middle">
         <Panel
           title="Little sales, big picture"
