@@ -58,7 +58,7 @@ export function gitLastModified(path, cwd) {
 /** A deterministic API used by the build and regression tests. No files are written here. */
 export function generateSeoOutputs({ siteUrl = "", catalogVerified = false, lastModified = () => undefined } = {}) {
   const origin = publicSiteOrigin(siteUrl);
-  const paths = getPublicPagePaths({ catalogVerified });
+  const paths = getPublicPagePaths();
   const robots = [
     "# Public pages, including supported AI/search crawlers, may be crawled.",
     "# Utility pages carry noindex in HTML; they are crawlable so crawlers can read it.",

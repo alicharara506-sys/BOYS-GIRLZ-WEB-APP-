@@ -5,8 +5,7 @@ import { registerCatalogArabic } from "../i18n/Locale";
 type Catalog = { products: Product[]; productById: (id: string) => Product | undefined };
 const CatalogContext = createContext<Catalog | null>(null);
 
-// The root loader decides whether this request sees the demo or the locally published
-// catalog. Components share that exact snapshot, including an intentionally empty catalog.
+// Components share the catalogue snapshot returned by the root loader.
 export function CatalogProvider({ products, children }: { products: Product[]; children: ReactNode }) {
   const value = useMemo(() => {
     // Arabic text entered in the admin, so t(product.name) and t(color) show it on Arabic pages.

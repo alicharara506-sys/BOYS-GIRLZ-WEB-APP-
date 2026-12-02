@@ -1,6 +1,6 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "../helpers/local-browser";
 
-test("SSR metadata, language alternates and utility exclusions are present without JS", async ({ request }) => {
+test("SSR metadata, language alternates and utility exclusions are present without JS", async ({ localRequest: request }) => {
   const removedNewsletter = await request.get("/newsletter");
   expect(removedNewsletter.status()).toBe(404);
   expect(await removedNewsletter.text()).toContain('name="robots" content="noindex, follow"');

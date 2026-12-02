@@ -6,6 +6,7 @@ on:
   pull_request:
 
 jobs:
+  # Database, media and browser test fixtures run only on the local workstation.
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 25

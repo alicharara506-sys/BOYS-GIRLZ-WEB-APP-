@@ -8,7 +8,7 @@ const { commerceExport } = await tsImport(
 );
 
 test("CSV export streams all pages and keeps formula-safe cell encoding", async () => {
-  const previous = globalThis.bngSupabasePrisma;
+  const previous = globalThis.bngPrisma;
   const calls = [];
   const products = Array.from({ length: 501 }, (_, i) => ({
     id: `p${String(i).padStart(6, "0")}`,
@@ -24,7 +24,7 @@ test("CSV export streams all pages and keeps formula-safe cell encoding", async 
     demo: true,
     variants: [],
   }));
-  globalThis.bngSupabasePrisma = {
+  globalThis.bngPrisma = {
     product: {
       findMany: async (args) => {
         calls.push(args);
@@ -47,7 +47,7 @@ test("CSV export streams all pages and keeps formula-safe cell encoding", async 
     assert.equal(calls[1].cursor.id, "p000499");
     assert.equal(response.headers.get("Cache-Control"), "no-store, private");
   } finally {
-    if (previous) globalThis.bngSupabasePrisma = previous;
-    else delete globalThis.bngSupabasePrisma;
+    if (previous) globalThis.bngPrisma = previous;
+    else delete globalThis.bngPrisma;
   }
 });

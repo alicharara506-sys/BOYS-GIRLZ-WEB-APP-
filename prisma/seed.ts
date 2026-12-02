@@ -1,8 +1,12 @@
-import { db } from "../src/server/commerce/db.server";
+import "dotenv/config";
+import { db, useDirectDatabase } from "../src/server/commerce/db.server";
+import { assertLocalDatabasePair } from "../scripts/test-environment.mjs";
 import { accounts, journal } from "../src/server/commerce/ledger.server";
 import { defaults } from "../src/server/commerce/rules";
 import { sell } from "../src/server/commerce/sales.server";
 
+assertLocalDatabasePair(process.env);
+useDirectDatabase();
 if (await db.setting.findUnique({ where: { key: "seed-v1" } }))
   console.log("Demo data already exists; kept all records.");
 else
@@ -45,7 +49,7 @@ else
         const group = await tx.category.upsert({
           where: { name_shopId: { name: category, shopId: shop.id } },
           update: {},
-          create: { name: category, shopId: shop.id },
+          create: { name: category, slug: category.toLowerCase(), shopId: shop.id },
         });
         const product = await tx.product.create({
           data: {

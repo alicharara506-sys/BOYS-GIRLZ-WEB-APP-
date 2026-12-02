@@ -1,5 +1,7 @@
 # Boys & Girlz — Remediation engineering report
 
+Historical record. Current configuration, release commands and verification are maintained in the [backend migration runbook](backend-migration.md).
+
 Date: 19 November 2026, Asia/Beirut. Repository: `BOYS-GIRLZ-WEB-APP-`.
 
 ## 1. Executive summary

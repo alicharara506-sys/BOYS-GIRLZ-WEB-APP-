@@ -106,9 +106,6 @@ const arabic: Record<string, string> = {
   "Save": "وفّر", "Select": "اختر", "Size guide": "دليل المقاسات",
   "Sizes coming soon": "المقاسات ستتوفر قريباً", "Add to bag": "أضف إلى السلة",
   "Ask or order on WhatsApp": "اسأل أو اطلب عبر واتساب", "Lebanon delivery · Free over $99": "توصيل داخل لبنان · مجاناً فوق 99$",
-  "A little companion for big imaginations. Thoughtfully chosen for playtime, quiet moments, and the sweetest gifting.": "رفيق صغير لخيال كبير. مختار بعناية لوقت اللعب والهدوء والهدايا الجميلة.",
-  "A little room to grow, a lot of room to feel good. A relaxed silhouette with easy, everyday comfort through every chapter.": "مساحة للنمو وراحة لكل يوم. تصميم مريح يرافقك خلال مراحل الأمومة.",
-  "Made for sleepy cuddles and everyday adventures. Soft to the touch, easy to wear, and full of the little details you’ll love.": "مناسب للعناق والمغامرات اليومية. ناعم الملمس وسهل الارتداء، مع تفاصيل ستحبّونها.",
   "Chosen with love": "مختارة بمحبة", "All the little details": "كل التفاصيل الصغيرة",
   "For fabric composition, measurements and age guidance, please contact the shop before ordering.": "للاستفسار عن نوع القماش والقياسات والعمر المناسب، يُرجى التواصل مع المتجر قبل الطلب.",
   "A little care goes a long way": "العناية تطيل عمر القطعة",
@@ -242,25 +239,6 @@ const arabic: Record<string, string> = {
   "Like New outlet items are pre-owned pieces in excellent condition offered at reduced prices by Boys & Girlz. Before ordering, ask the shop for current photos, condition details and availability for the particular item, along with any measurements you need to check its fit.": "منتجات الأوتليت شبه الجديدة هي قطع مستعملة بحالة ممتازة تقدّمها بويز آند غيرلز بأسعار مخفّضة. قبل الطلب، اطلب من المتجر صوراً حالية وتفاصيل عن حالة القطعة المطلوبة وتوفّرها، بالإضافة إلى أي قياسات تحتاجها للتحقّق من ملاءمتها.",
 };
 
-const productNames: Record<string, string> = {
-  "Everyday Overshirt": "قميص يومي واسع", "Gingham Day Dress": "فستان مربعات يومي", "Sunday Cotton Dress": "فستان قطني ليوم الأحد", "Happy Days Tee": "قميص أيام سعيدة",
-  "Adventure Overalls": "أوفرول المغامرات", "Fleece Bear Overall": "أوفرول الدب الناعم", "Little Safari Romper": "رومبر السفاري الصغير",
-  "Knit Hooded Cardigan": "كارديغان محبوك بغطاء رأس", "Teddy Bear Sweater Set": "طقم كنزة الدب", "Cloud Puffer Overall": "أوفرول شتوي مبطّن",
-  "Little Cloud Booties": "حذاء السحابة الصغير", "Bunny’s First Cuddles": "أرنب العناق الأول", "The Sunday Maternity Dress": "فستان أمومة ليوم الأحد",
-  "Blueberry Snuggle Suit": "بدلة التوت الأزرق الناعمة", "Little Explorer Playsuit": "بدلة المستكشف الصغير",
-  "Rosebud Knit Cardigan": "كارديغان الورد المحبوك", "Sweet Dreams Romper": "رومبر أحلام سعيدة",
-  "Blush Teddy Cardigan": "كارديغان الدب الوردي", "Little Cub Lounge Set": "طقم الدب الصغير المريح",
-  "Everyday Safari Sleepsuit": "بدلة نوم سفاري اليومية", "First Steps Knit Booties": "حذاء الخطوات الأولى المحبوك",
-  "Cozy Toes Gift Set": "طقم هدية القدمين الدافئتين", "Tiny Treasures Booties": "حذاء الكنوز الصغيرة",
-  "Bedtime Bunny": "أرنب وقت النوم", "Little Friend Plush Bunny": "أرنب الصديق الصغير",
-  "Golden Bath Duck": "بطة الحمام الذهبية", "Soft Embrace Nursing Dress": "فستان رضاعة ناعم",
-  "Bloom Maternity Wrap": "فستان أمومة ملفوف", "Easy Days Maternity Dress": "فستان أمومة مريح",
-  "Winter Bear Snowsuit": "بدلة الدب الشتوية", "Peach Blossom Cardigan": "كارديغان زهر الخوخ",
-  "Oatmeal Teddy Set": "طقم الدب بلون الشوفان", "Hug Me Bunny Gift": "هدية الأرنب عانقني",
-  "Like New Bear Playsuit": "بدلة الدب شبه الجديدة", "Like New Blush Cardigan": "كارديغان وردي شبه جديد",
-  "Like New Cozy Gift Set": "طقم هدية دافئ شبه جديد",
-};
-
 // Arabic product names, descriptions and color names entered in the admin. The catalogue
 // registers them as it loads, so every t(product.name) on the site picks them up. They are the
 // same for every visitor, so one shared map is safe on the server too.
@@ -285,8 +263,7 @@ export function translate(text: string, language: Language) {
     const unit = size[3] === "Years" ? (upper > 10 ? "سنة" : "سنوات") : (upper > 10 ? "شهراً" : "أشهر");
     return `${size[1]}–${size[2]} ${unit}`;
   }
-  // The catalogue may store a straight apostrophe where the name list has a curly one.
-  return productNames[text] || productNames[text.replace(/'/g, "’")] || text;
+  return text;
 }
 
 const LocaleContext = createContext<{ language: Language; setLanguage: (language: Language) => void; t: (text: string) => string } | null>(null);

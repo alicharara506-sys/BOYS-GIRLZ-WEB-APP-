@@ -38,7 +38,7 @@ test("a color without photos is rejected", () => {
   assert.match(issues[0].message, /White/);
 });
 
-test("color photos accept local Supabase uploads and reject other HTTP sources", () => {
+test("color photos preserve old loopback bucket references and reject unrelated HTTP sources", () => {
   const path = "/storage/v1/object/public/product-images/76bc4f45-7d1f-4c3a-b4b1-49499efac341.webp";
   const issuesFor = (url) => validateColors("single", [{ ...pink, images: [{ url }] }]);
   for (const origin of ["http://127.0.0.1:54321", "http://localhost:55321", "http://[::1]:54321"]) {

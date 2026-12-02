@@ -1,7 +1,7 @@
-import { money, productById, type Product } from "../data/products.ts";
+import { money, type Product } from "../data/products.ts";
 import type { CartItem } from "../state/storeCore.ts";
 
-export function whatsAppOrderMessage(cart: CartItem[], language: "en" | "ar" = "en", translate: (text: string) => string = (text) => text, lookup: (id: string) => Product | undefined = productById) {
+export function whatsAppOrderMessage(cart: CartItem[], lookup: (id: string) => Product | undefined, language: "en" | "ar" = "en", translate: (text: string) => string = (text) => text) {
   const items = cart.flatMap((item) => {
     const product = lookup(item.productId);
     if (!product) return [];

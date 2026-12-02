@@ -1,7 +1,7 @@
 import type { MetaDescriptor } from "react-router";
 import { business } from "./business";
 import type { Product } from "../data/products";
-import { breadcrumbStructuredData, canonicalUrl, categoryLabel, getPageSeo, localProductName, pageStructuredData, productStructuredData, type PageSeo, type SeoLanguage } from "./seo";
+import { breadcrumbStructuredData, canonicalUrl, categoryLabel, getPageSeo, pageStructuredData, productStructuredData, type PageSeo, type SeoLanguage } from "./seo";
 
 export function languageFromMatches(matches: readonly ({ id: string; data?: unknown } | undefined)[]): SeoLanguage {
   const root = matches.find((match) => match?.id === "root")?.data;
@@ -20,13 +20,12 @@ export function pageMeta(_title: string, _description: string, path: string, lan
 // no products), so search engines don't index an empty page.
 // `overrides.page` supplies the search copy for a page the owner made in the admin (a new category).
 export function buildPageMeta(path: string, language: SeoLanguage = "en", overrides: { indexable?: boolean; page?: PageSeo } = {}): MetaDescriptor[] {
-  const options = { catalogVerified: business.catalogVerified };
-  const seo = overrides.page || getPageSeo(path, language, options);
+  const seo = overrides.page || getPageSeo(path, language);
   const page = overrides.indexable === false ? { ...seo, indexable: false } : seo;
   const canonical = canonicalUrl(page.path, language, business.siteUrl);
   const image = `${business.siteUrl}/assets/boys-girlz-logo.jpg`;
   const breadcrumbs = breadcrumbStructuredData(page, language, business.siteUrl);
-  const schema = pageStructuredData(page, language, business.siteUrl, options);
+  const schema = pageStructuredData(page, language, business.siteUrl);
   return [
     { title: page.title },
     { name: "description", content: page.description },
@@ -74,12 +73,11 @@ export type ManagedProductSeo =Pick<Product, "id" | "name" | "description" | "ca
 // has verified the catalogue (VITE_CATALOG_VERIFIED=true); until then it stays noindex.
 export function managedProductMeta(product: ManagedProductSeo, language: SeoLanguage = "en"): MetaDescriptor[] {
   const path = `/product/${product.id}`;
-  const name = language === "ar" && product.nameAr ? product.nameAr : localProductName(product.name, language);
+  const name = language === "ar" && product.nameAr ? product.nameAr : product.name;
   const category = categoryLabel(product.category, language);
   const indexable = business.catalogVerified;
   const title = `${name.slice(0, 44)} | ${language === "ar" ? "بويز آند غيرلز" : "Boys & Girlz"}`;
-  // The catalogue only has English descriptions, so Arabic pages get an Arabic summary built from
-  // facts the site already states (name, category, delivery in Lebanon, cash on delivery).
+  // Offer an Arabic summary when a product has no Arabic description.
   const arabicSummary = product.descriptionAr || `${name} من قسم ${category} لدى بويز آند غيرلز في لبنان. توصيل داخل لبنان والدفع عند الاستلام.`;
   const description = clip(language === "ar" ? arabicSummary : product.description || `${name} from Boys & Girlz in Lebanon.`, 155);
   const canonical = canonicalUrl(path, language, business.siteUrl);

@@ -4,7 +4,7 @@ import { Heart, Plus } from "lucide-react";
 import { colorHex, money, type Product } from "../data/products";
 import { useStore } from "../state/Store";
 import { useLocale } from "../i18n/Locale";
-import { colorAvailable, colorDetails, colorImages, colorSizes, defaultColor, isLocalProductImageUrl } from "../domain/productColors";
+import { colorAvailable, colorDetails, colorImages, colorSizes, defaultColor, isLocalProductImageUrl, photoSources } from "../domain/productColors";
 import { canAddToCart, reconcileSelection } from "../state/storeCore";
 import { useReducedMotion } from "../hooks/useExperience";
 export function ProductImage({
@@ -26,6 +26,7 @@ export function ProductImage({
     isLocalProductImageUrl(imageUrl)
   )) return <img
     src={imageUrl}
+    {...photoSources(imageUrl, "(max-width: 700px) 48vw, 360px")}
     alt={t(product.name)}
     width="800"
     height="800"

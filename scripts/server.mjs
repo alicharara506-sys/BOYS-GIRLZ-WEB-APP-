@@ -4,6 +4,7 @@ import compression from "compression";
 import helmet from "helmet";
 import { createRequestHandler } from "@react-router/express";
 import { randomUUID } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { performance } from "node:perf_hooks";
 import {
   configureTrustedProxy,
@@ -12,18 +13,21 @@ import {
 } from "./request-security.mjs";
 import { drainServer, createReadinessProbe } from "./server-lifecycle.mjs";
 import { register } from "tsx/esm/api";
+const production = process.argv.includes("--production") || process.env.NODE_ENV === "production";
+if (production) process.env.NODE_ENV = "production";
 register();
-const { supabaseConfig } = await import("../src/server/supabase.server.ts");
-supabaseConfig();
-const { db, closeDatabase } =
+const { validateAuthConfig } = await import("../src/server/admin-auth.server.ts");
+const { cloudinaryConfig } = await import("../src/server/cloudinary.server.ts");
+const { databaseConfig } = await import("./database-connection.mjs");
+databaseConfig();
+validateAuthConfig();
+if (production) cloudinaryConfig();
+const { checkDatabase, closeDatabase } =
   await import("../src/server/commerce/db.server.ts");
-process.env.BNG_COMMERCE = "1";
 const port = Number(process.env.PORT || 5181);
 const host = process.env.HOST || "127.0.0.1";
-const production = process.argv.includes("--production");
-if (production && process.env.BNG_LOCAL_SUPABASE === "true")
-  throw new Error("Local Supabase is available only in development mode.");
 const app = express();
+const server = createHttpServer(app);
 app.disable("x-powered-by");
 configureTrustedProxy(app, process.env.TRUST_PROXY || "");
 let closing = false;
@@ -65,9 +69,13 @@ app.use(
 );
 app.use(frameOptionsPolicy);
 // Diagnostic policy: report-only observes inline scripts before enforcing a nonce policy.
-// Self-hosted fonts need only self; Supabase images/connect and GA4 use exact configured origins.
-const supabaseOrigin = new URL(supabaseConfig().url).origin;
-const supabaseSocket = supabaseOrigin.replace(/^http/, "ws");
+// Exact legacy delivery origins may be retained while gallery URLs are transferred.
+const legacyImages = (process.env.LEGACY_IMAGE_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean);
+for (const origin of legacyImages) {
+  const url = URL.parse(origin);
+  if (!url || url.protocol !== "https:" || origin !== url.origin)
+    throw new Error("LEGACY_IMAGE_ORIGINS requires exact HTTPS origins.");
+}
 app.use(
   helmet.contentSecurityPolicy({
     reportOnly: true,
@@ -79,11 +87,9 @@ app.use(
       scriptSrc: ["'self'", "https://www.googletagmanager.com"],
       styleSrc: ["'self'", "'unsafe-inline'"],
       fontSrc: ["'self'"],
-      imgSrc: ["'self'", "data:", supabaseOrigin],
+      imgSrc: ["'self'", "data:", "blob:", "https://res.cloudinary.com", ...legacyImages],
       connectSrc: [
         "'self'",
-        supabaseOrigin,
-        supabaseSocket,
         "https://www.google-analytics.com",
       ],
       frameAncestors: ["'self'"],
@@ -95,7 +101,7 @@ app.use(checkoutRateLimit());
 app.get("/health/live", (_req, res) =>
   res.set("Cache-Control", "no-store").json({ status: "ok" }),
 );
-const readiness = createReadinessProbe(() => db.$queryRaw`SELECT 1`);
+const readiness = createReadinessProbe(checkDatabase);
 app.get("/health/ready", async (_req, res) => {
   res.set("Cache-Control", "no-store");
   if (await readiness()) {
@@ -111,7 +117,7 @@ let vite;
 if (!production) {
   const { createServer } = await import("vite");
   vite = await createServer({
-    server: { middlewareMode: true, hmr: { port: port + 100 } },
+    server: { middlewareMode: true, hmr: { server, clientPort: port } },
     appType: "custom",
   });
   app.use(vite.middlewares);
@@ -145,7 +151,7 @@ app.use((error, req, res, _next) => {
     });
   else res.end();
 });
-const server = app.listen(port, host, () =>
+server.listen(port, host, () =>
   log("server_started", {
     host,
     port,

@@ -1,5 +1,7 @@
 # Launch-ready review notes
 
+Historical record. Current configuration, release commands and verification are maintained in the [backend migration runbook](docs/backend-migration.md).
+
 This branch is a draft. It must not be deployed until the business facts, real catalog, payment and fulfillment flows are approved and tested against a configured backend.
 
 ## Phase 1 — routing and SEO foundation

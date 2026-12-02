@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import process from "node:process";
+import { randomBytes } from "node:crypto";
 import { setImmediate } from "node:timers";
 import { readFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
-import { URL } from "node:url";
+import { URL, URLSearchParams } from "node:url";
 import { transpileModule, ModuleKind, ScriptTarget } from "typescript";
 import express from "express";
 import helmet from "helmet";
@@ -74,6 +75,10 @@ function resourceBuild(path, module) {
 }
 
 async function probe(trustedProxy, run) {
+  const configuredOrigin = process.env.APP_ORIGIN;
+  const configuredSecret = process.env.JWT_ACCESS_SECRET;
+  delete process.env.APP_ORIGIN;
+  process.env.JWT_ACCESS_SECRET ||= randomBytes(32).toString("base64url");
   const app = express();
   configureTrustedProxy(app, trustedProxy);
   app.use(helmet({ contentSecurityPolicy: false, xFrameOptions: false }));
@@ -106,12 +111,14 @@ async function probe(trustedProxy, run) {
     await run(`http://127.0.0.1:${server.address().port}/probe`);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    if (configuredOrigin === undefined) delete process.env.APP_ORIGIN;
+    else process.env.APP_ORIGIN = configuredOrigin;
+    if (configuredSecret === undefined) delete process.env.JWT_ACCESS_SECRET;
+    else process.env.JWT_ACCESS_SECRET = configuredSecret;
   }
 }
 
 test("exact Express adapter preserves trusted HTTPS origin, CSRF and Secure cookies", async () => {
-  process.env.SUPABASE_URL = "https://fixture.supabase.co";
-  process.env.SUPABASE_ANON_KEY = "sb_publishable_fixture";
   await probe("127.0.0.1,::1", async (url) => {
     const headers = {
       "X-Forwarded-Proto": "https",
@@ -124,16 +131,19 @@ test("exact Express adapter preserves trusted HTTPS origin, CSRF and Secure cook
     assert.equal(get.headers.get("x-frame-options"), "DENY");
     assert.match(get.headers.get("set-cookie"), /Secure/i);
     assert.equal((await get.json()).url, "https://shop.example/probe");
+    const csrfCookie = get.headers.getSetCookie()[0].split(";")[0];
+    const csrfValue = csrfCookie.split("=")[1];
+    assert.match(csrfCookie, /^__Host-bng-csrf=/);
     const postHeaders = {
       ...headers,
       Origin: "https://shop.example",
-      Cookie: "bng-csrf=fixture",
+      Cookie: csrfCookie,
       "Content-Type": "application/x-www-form-urlencoded",
     };
     const post = await fetch(url, {
       method: "POST",
       headers: postHeaders,
-      body: "csrfToken=fixture",
+      body: new URLSearchParams({ csrfToken: csrfValue }).toString(),
     });
     assert.equal(post.status, 200);
     assert.equal((await post.json()).address, "192.0.2.1");
@@ -142,7 +152,7 @@ test("exact Express adapter preserves trusted HTTPS origin, CSRF and Secure cook
         await fetch(url, {
           method: "POST",
           headers: { ...postHeaders, Origin: "https://foreign.example" },
-          body: "csrfToken=fixture",
+          body: new URLSearchParams({ csrfToken: csrfValue }).toString(),
         })
       ).status,
       403,
@@ -579,22 +589,21 @@ test("readiness returns failure on query rejection and permits a later successfu
 test("live integration guards reject hosted or mislabeled production targets", () => {
   assert.equal(enforceLocalTestEnvironment({}), false);
   const fixture = {
-    BNG_TEST_SUPABASE: "1",
-    BNG_LOCAL_SUPABASE: "true",
-    SUPABASE_URL: "http://127.0.0.1:54321",
-    DATABASE_URL: "postgresql://fixture@127.0.0.1:54322/postgres",
+    BNG_TEST_DATABASE: "1",
+    DIRECT_URL: "postgresql://fixture@127.0.0.1:54322/shop_test",
+    DATABASE_URL: "postgresql://fixture@127.0.0.1:54322/shop_test",
   };
   assert.equal(enforceLocalTestEnvironment(fixture), true);
   assert.throws(() =>
     enforceLocalTestEnvironment({
       ...fixture,
-      DATABASE_URL: "postgresql://fixture@db.example.supabase.co/postgres",
+      DATABASE_URL: "postgresql://fixture@db.example.test/shop_test",
     }),
   );
   assert.throws(() =>
     enforceLocalTestEnvironment({
       ...fixture,
-      SUPABASE_URL: "https://example.supabase.co",
+      DIRECT_URL: "postgresql://fixture@127.0.0.1:54322/production",
     }),
   );
   assert.throws(() =>

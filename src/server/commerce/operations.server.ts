@@ -6,6 +6,7 @@ import { quoteOwnerSale, placeOwnerSale } from "./adapters.server";
 import {
   atomic,
   createSale,
+  requireLocalDemo,
   returnItems,
   sell,
   settings,
@@ -14,6 +15,7 @@ import {
 import { cashEvent, journal, paymentAccount } from "./ledger.server";
 import { checkVariantCodes } from "./variantCodes.server";
 import { isLocalProductImageUrl, normalizeHex, validateColors } from "../../domain/productColors";
+import { queueReleasedPhotos, resolveProductPhotos, savedPhotos } from "../media-assets.server";
 import {
   checkMenu,
   parseMenu,
@@ -151,7 +153,7 @@ export async function saveCommerceProduct(raw: unknown) {
     const prior = input.id
       ? await tx.product.findUnique({
           where: { id: input.id },
-          include: { variants: true },
+          include: { variants: true, colorDetails: { orderBy: [{ position: "asc" }, { id: "asc" }], select: { id: true, name: true, images: true } } },
         })
       : null;
     if (input.id && !prior) throw new CommerceError("Product not found.");
@@ -169,6 +171,9 @@ export async function saveCommerceProduct(raw: unknown) {
       // The first color's cover is also the product's main photo, for screens that show one.
       data.imageUrl = colorDetails[0].images[0]?.url || data.imageUrl;
     }
+    const priorPhotos = savedPhotos(prior);
+    const submittedPhotos = [data.imageUrl, ...(colorDetails || []).flatMap((color) => color.images.map((image) => image.url))];
+    const verifiedPhotos = await resolveProductPhotos(tx, submittedPhotos, priorPhotos);
     const colors = colorDetails
       ? colorDetails.map((c) => c.name.trim())
       : listedColors;
@@ -287,14 +292,23 @@ export async function saveCommerceProduct(raw: unknown) {
     await tx.productColor.deleteMany({
       where: { productId: product.id, name: { notIn: colors } },
     });
+    // The full editor submits only the cover. On a product with a gallery the
+    // storefront displays the first color's first slot as its product cover.
+    if (!colorDetails && data.imageUrl && prior && data.imageUrl !== prior.imageUrl) {
+      const firstColor = prior.colorDetails.find((color) => colors.includes(color.name));
+      if (firstColor && Array.isArray(firstColor.images)) {
+        const remaining = firstColor.images.slice(1).filter((photo) =>
+          !photo || typeof photo !== "object" || Array.isArray(photo) || photo.url !== data.imageUrl);
+        await tx.productColor.update({ where: { id: firstColor.id },
+          data: { images: [verifiedPhotos.get(data.imageUrl)!, ...remaining] } });
+      }
+    }
     if (colorDetails)
       for (const [position, color] of colorDetails.entries()) {
         const fields = {
           nameAr: color.nameAr.trim(),
           hex: color.hex,
-          images: color.images.map(({ url, file }) =>
-            file ? { url, file } : { url },
-          ),
+          images: color.images.map(({ url }) => verifiedPhotos.get(url)!),
           available: color.available,
           position,
         };
@@ -306,6 +320,7 @@ export async function saveCommerceProduct(raw: unknown) {
           update: fields,
         });
       }
+    await queueReleasedPhotos(tx, [...priorPhotos.keys()].filter((url) => !verifiedPhotos.has(url)));
     return product;
   });
 }
@@ -389,10 +404,11 @@ async function adjustStock(
   return movement;
 }
 export async function runCommand(intent: string, raw: unknown) {
-  if (intent === "sale-quote")
-    return { quote: await atomic((tx) => quoteOwnerSale(tx, saleSchema.parse(raw))) };
-  if (intent === "sale") {
+  if (intent === "sale" || intent === "sale-quote") {
     const input = saleSchema.parse(raw);
+    requireLocalDemo(input.demo);
+    if (intent === "sale-quote")
+      return { quote: await atomic((tx) => quoteOwnerSale(tx, input)) };
     if (input.channel === "online") {
       const { quoteToken } = z.object({ quoteToken: z.string().max(128).optional() }).parse(raw);
       return atomic((tx) => placeOwnerSale(tx, input, quoteToken));
@@ -861,6 +877,7 @@ export async function runCommand(intent: string, raw: unknown) {
         demo: z.boolean(),
       })
       .parse(raw);
+    requireLocalDemo(input.demo);
     const config = await settings();
     return db.setting.upsert({
       where: { key: "shop" },

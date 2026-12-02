@@ -36,7 +36,8 @@ function queriesFixture({
   const db = new Proxy(
     {
       $queryRaw: async (query) => {
-        const sql = query.strings.join("?");
+        const sql = (query.strings || query).join("?");
+        if (sql.includes("FROM public.catalog_revision")) { calls.push({ revision: true }); return [{ revision }]; }
         calls.push({ sql, values: query.values });
         if (sql.includes("WITH inventory_selection"))
           return [inventorySelection];
@@ -82,6 +83,19 @@ function queriesFixture({
         return {
           findMany: async (args) => {
             calls.push({ model: key, args });
+            if (key === "product" && args.select?.colorDetails) {
+              assert.equal(args.where.published, true);
+              assert.equal(args.where.archived, false);
+              assert.equal(args.where.visibility, "website_and_pos");
+              assert.equal(args.select.cost, undefined);
+              assert.equal(args.select.variants.where.active, true);
+              const cursor = args.where.id?.gt;
+              calls.push({ products: true, start: 0, end: args.take - 1, cursor });
+              const page = products.filter((row) => !cursor || row.id > cursor)
+                .sort((a, b) => a.id.localeCompare(b.id)).slice(0, args.take);
+              onCatalogPage?.(calls.filter((call) => call.products).length);
+              return page;
+            }
             const rows = modelRows[key] || [];
             const selected = args.where?.id?.in
               ? rows.filter((row) => args.where.id.in.includes(row.id))
@@ -99,52 +113,6 @@ function queriesFixture({
       },
     },
   );
-  const supabase = () => ({
-    from(table) {
-      let start = 0,
-        end = products.length - 1,
-        cursor;
-      const builder = {
-        select() {
-          return builder;
-        },
-        eq() {
-          return builder;
-        },
-        order() {
-          return builder;
-        },
-        gt(column, value) {
-          assert.equal(column, "id");
-          cursor = value;
-          return builder;
-        },
-        async single() {
-          calls.push({ revision: true });
-          return { data: { updated_at: revision }, error: null };
-        },
-        async range(from, to) {
-          start = from;
-          end = to;
-          calls.push({ products: true, start, end, cursor });
-          const selected = products
-            .filter((row) => !cursor || row.id > cursor)
-            .sort((a, b) => a.id.localeCompare(b.id))
-            .slice(start, end + 1);
-          onCatalogPage?.(calls.filter((call) => call.products).length);
-          return { data: selected, error: null };
-        },
-        then(resolve, reject) {
-          calls.push({ products: true, table });
-          return Promise.resolve({ data: products, error: null }).then(
-            resolve,
-            reject,
-          );
-        },
-      };
-      return builder;
-    },
-  });
   const code = ts.transpileModule(
     fs.readFileSync(
       new URL("../src/server/commerce/queries.server.ts", import.meta.url),
@@ -160,7 +128,6 @@ function queriesFixture({
   ).outputText;
   const module = { exports: {} };
   const mocks = {
-    "../supabase.server": { publicSupabase: supabase },
     "./db.server": { db },
     "./sales.server": { fullOrder: {}, settings: async () => ({}) },
   };
@@ -360,13 +327,14 @@ const product = (fields = {}) => ({
   slug: "maternity",
   name: "Maternity",
   description: "",
-  online_price_cents: 2000,
-  discount_value: 0,
+  onlinePrice: 2000,
+  discountValue: 0,
   category: "Maternity",
   condition: "new",
-  created_at: "2026-11-18T00:00:00Z",
+  createdAt: new Date("2026-11-18T00:00:00Z"),
+  colorDetails: [],
   gender: "Unisex",
-  product_variants: [
+  variants: [
     { size: "S", color: "Purple", stock: 5, active: true },
     { size: "M", color: "Cream", stock: 2, active: true },
   ],
@@ -382,7 +350,7 @@ test("actual Maternity and Outlet conditions survive public mapping with genuine
   const catalog = await queries.storefrontCatalog();
   assert.equal(matchesCategory(catalog.products[0], "Maternity"), true);
   assert.equal(matchesCategory(catalog.products[1], "Outlet"), true);
-  assert.equal(catalog.products[0].createdAt, "2026-11-18T00:00:00Z");
+  assert.equal(catalog.products[0].createdAt, "2026-11-18T00:00:00.000Z");
 });
 test("legacy colors map exact active stocked size intersections and disabled owner colors stay unavailable", async () => {
   const { queries } = queriesFixture({
@@ -390,11 +358,11 @@ test("legacy colors map exact active stocked size intersections and disabled own
       product(),
       product({
         slug: "disabled",
-        product_colors: [
+        colorDetails: [
           {
             name: "Purple",
             hex: "#800080",
-            name_ar: "",
+            nameAr: "",
             images: [],
             available: false,
             position: 0,
@@ -831,7 +799,7 @@ test("empty inventory pages retain the full filtered count without unbounded pro
   );
 });
 
-test("public catalog pages beyond the PostgREST response limit without silent truncation", async () => {
+test("public catalog pages beyond 1,000 products without silent truncation", async () => {
   const products = Array.from({ length: 1001 }, (_, i) =>
     product({ id: String(i).padStart(4, "0"), slug: `product-${i}` }),
   );
@@ -876,7 +844,7 @@ test("a partly detailed product cannot invent availability for an owner-unlisted
   const fixture = queriesFixture({
     products: [
       product({
-        product_colors: [
+        colorDetails: [
           {
             name: "Cream",
             hex: "#eeeeee",
@@ -900,8 +868,8 @@ test("inactive owner color details still prevent invented legacy availability", 
     const fixture = queriesFixture({
       products: [
         product({
-          product_variants: variants,
-          product_colors: [
+          variants: variants,
+          colorDetails: [
             {
               name: "Cream",
               hex: "#eeeeee",

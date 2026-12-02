@@ -10,3 +10,7 @@ export function routePathname(pathname) {
     return pathname;
   }
 }
+
+export function isAdminPath(pathname) {
+  return /^\/admin(?:\/|\.data(?:\/|$)|$)/i.test(routePathname(pathname));
+}

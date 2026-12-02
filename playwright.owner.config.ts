@@ -3,7 +3,7 @@ import { defineConfig } from "@playwright/test";
 import { enforceLocalTestEnvironment } from "./scripts/test-environment.mjs";
 const ready = enforceLocalTestEnvironment();
 export default defineConfig({
-  testDir: "./tests/supabase-browser",
+  testDir: "./tests/owner-browser",
   outputDir: "./test-results/owner",
   workers: 1,
   retries: 0,
@@ -13,7 +13,11 @@ export default defineConfig({
     ready
       ? {
           command: "node scripts/server.mjs",
-          env: { PORT: "5482" },
+          env: {
+            HOST: "127.0.0.1", PORT: "5482", APP_ORIGIN: "http://127.0.0.1:5482",
+            CLOUDINARY_CLOUD_NAME: "", CLOUDINARY_API_KEY: "", CLOUDINARY_API_SECRET: "",
+            VITE_GA_MEASUREMENT_ID: "", LEGACY_IMAGE_ORIGINS: "",
+          },
           url: "http://127.0.0.1:5482/admin/login",
           timeout: 120000,
         }

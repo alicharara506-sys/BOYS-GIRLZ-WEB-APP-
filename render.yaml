@@ -5,10 +5,12 @@ services:
     plan: free
     region: frankfurt
     branch: website-cleanup
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev --include=optional && npm run build
     startCommand: npm run start:production
     healthCheckPath: /health/ready
     envVars:
+      - key: NODE_VERSION
+        value: "24"
       - key: NODE_ENV
         value: production
       - key: HOST
@@ -20,13 +22,15 @@ services:
         value: https://boysandgirlz.com
       - key: VITE_CATALOG_VERIFIED
         value: "false"
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
+      - key: APP_ORIGIN
+        value: https://boysandgirlz.com
       - key: DATABASE_URL
         sync: false
-      - key: BNG_ADMIN_EMAIL
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
         sync: false

@@ -1,12 +1,12 @@
 import { isRouteErrorResponse, Links, Meta, Outlet, Scripts, ScrollRestoration, redirect, useLocation, useRouteError, useRouteLoaderData } from "react-router";
 import { globalStructuredData } from "./config/seo";
 import { buildPageMeta } from "./config/meta";
-import CatalogRealtime from "./components/CatalogRealtime";
+import CatalogRefresh from "./components/CatalogRefresh";
 import Analytics from "./components/Analytics";
 import { Link } from "./components/LocalizedLink";
 import { CatalogProvider } from "./state/Catalog";
-import { products as previewProducts } from "./data/products";
-import { routePathname } from "./domain/routePathname.mjs";
+import type { Product } from "./data/products";
+import { isAdminPath } from "./domain/routePathname.mjs";
 
 import { commerceEnabled } from "./server/commerce/db.server";
 import { storefrontCatalog } from "./server/commerce/queries.server";
@@ -49,6 +49,7 @@ import "./tones.css";
 import "./brands.css";
 
 export const meta: MetaFunction = ({ location }) => buildPageMeta(location.pathname, new URLSearchParams(location.search).get("lang") === "ar" ? "ar" : "en");
+const emptyCatalog: Product[] = [];
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -65,15 +66,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (next.href !== url.href && request.method === "GET") throw redirect(next.href, 308);
   const language: Language = url.searchParams.get("lang") === "ar" ? "ar" : "en";
 
-  const admin = /^\/admin(?:\/|$)/i.test(routePathname(url.pathname));
-  const [managed, site] = await Promise.all([admin ? { enabled: true, products: [] } : storefrontCatalog(), storefrontSite()]);
-  return { language, delivery: site.delivery, menu: site.menu, categories: site.categories, catalog: managed.enabled ? managed.products : previewProducts, managedCatalog: managed.enabled, commerceMode: commerceEnabled(), supabase: {url:process.env.SUPABASE_URL||"",key:process.env.SUPABASE_ANON_KEY||""} };
+  const admin = isAdminPath(url.pathname);
+  const catalog = admin ? undefined : await storefrontCatalog();
+  const site = await storefrontSite(catalog?.revision);
+  return { language, ...site, catalog: catalog?.products ?? emptyCatalog, commerceMode: commerceEnabled(), catalogRevision: catalog?.revision };
 }
 
 // Language variants have stable URLs; filter changes do not reload root data.
 export function shouldRevalidate({ currentUrl, nextUrl, formMethod, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
   if (currentUrl.searchParams.get("lang") !== nextUrl.searchParams.get("lang")) return true;
-  // Explicit catalog refreshes keep the same URL and must reach Supabase.
+  // Revision changes explicitly revalidate the current URL.
   if (currentUrl.href === nextUrl.href) return defaultShouldRevalidate;
   return formMethod || currentUrl.pathname !== nextUrl.pathname ? defaultShouldRevalidate : false;
 }
@@ -94,7 +96,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(organization).replace(/</g, "\\u003c") }} />
       </head>
       <body>
-        <LocaleProvider initialLanguage={language}>{children}<CatalogRealtime/><Analytics /></LocaleProvider>
+        <LocaleProvider initialLanguage={language}>{children}<CatalogRefresh/><Analytics /></LocaleProvider>
         <ScrollRestoration />
         <Scripts />
       </body>
@@ -127,8 +129,8 @@ function Shell() {
 export default function Root() {
   const root = useRouteLoaderData<typeof loader>("root");
   const { pathname } = useLocation();
-  const admin = /^\/admin(?:\/|$)/i.test(routePathname(pathname));
-  return <CatalogProvider products={root?.catalog || previewProducts}>{admin ? <Outlet /> : <StoreProvider><Shell /></StoreProvider>}</CatalogProvider>;
+  const admin = isAdminPath(pathname);
+  return <CatalogProvider products={root?.catalog ?? emptyCatalog}>{admin ? <Outlet /> : <StoreProvider><Shell /></StoreProvider>}</CatalogProvider>;
 }
 
 export function ErrorBoundary() {

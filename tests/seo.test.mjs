@@ -40,15 +40,12 @@ test("missing dates are omitted and invalid public origins are rejected", () => 
   for (const value of ["http://boysandgirlz.com", "https://localhost", "https://127.0.0.1", "https://boysandgirlz.com/path", "https://user:password@boysandgirlz.com"]) assert.throws(() => publicSiteOrigin(value));
 });
 
-test("demo products and private/error pages are noindex without fabricated offers", () => {
+test("unknown products and private/error pages are excluded from static indexing and offers", () => {
   for (const path of ["/product/everyday-overshirt", "/cart", "/checkout", "/wishlist", "/invalid"]) assert.equal(getPageSeo(path).indexable, false);
   const product = getPageSeo("/product/everyday-overshirt");
   assert.equal(pageStructuredData(product, "en", "https://boysandgirlz.com"), undefined);
-  const verified = getPageSeo(product.path, "en", { catalogVerified: true });
-  const schema = pageStructuredData(verified, "en", "https://boysandgirlz.com", { catalogVerified: true });
-  assert.equal(schema.offers.price, "28.00");
-  assert.equal(schema.offers.availability, undefined);
-  assert.equal(schema.aggregateRating, undefined);
+  const output = generateSeoOutputs({ siteUrl: "https://boysandgirlz.com", catalogVerified: true });
+  assert.doesNotMatch(output.sitemap, /\/product\//);
 });
 
 test("business schema avoids unconfirmed locations and supports real search", () => {
@@ -65,14 +62,15 @@ test("language navigation retains filters and fragments without modifying extern
   assert.deepEqual(localizeTo({ pathname: "/shop", search: "?q=shirt" }, "ar"), { pathname: "/shop", search: "?q=shirt&lang=ar", hash: undefined });
 });
 
-test("live product markup carries stock, photo and SKU; Arabic names survive apostrophe styles", async () => {
-  const { productStructuredData, localProductName, pageHeading } = await import("../src/config/seo.ts");
+test("live product markup carries price, stock, photo and SKU without fabricated ratings", async () => {
+  const { productStructuredData, pageHeading } = await import("../src/config/seo.ts");
   const schema = productStructuredData({ url: "https://boysandgirlz.com/product/happy-days-tee", siteUrl: "https://boysandgirlz.com", language: "en", sku: "happy-days-tee", name: "Happy Days Tee", description: "", category: "Boys", price: 12, imageUrl: "https://cdn.example/x.webp", inStock: false });
   assert.equal(schema.offers.availability, "https://schema.org/OutOfStock");
   assert.deepEqual(schema.image, ["https://cdn.example/x.webp"]);
   assert.equal(schema.sku, "happy-days-tee");
+  assert.equal(schema.offers.price, "12.00");
   assert.equal(schema.description, undefined);
-  assert.equal(localProductName("Bunny's First Cuddles", "ar"), "أرنب العناق الأول");
+  assert.equal(schema.aggregateRating, undefined);
   assert.equal(pageHeading("/category/boys", "en"), "Boys' Clothes in Lebanon");
 });
 

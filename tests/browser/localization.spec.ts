@@ -1,17 +1,15 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../helpers/local-browser";
 
-test("Arabic switch persists, server renders RTL, and core shopping remains usable", async ({ page, request }) => {
+test("Arabic switch persists, server renders RTL, and core shopping remains usable", async ({ page, localRequest: request }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Switch to Arabic" }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "ar");
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
-  await expect(page.getByRole("heading", { level: 1, name: "ملابس أطفال وألعاب في لبنان" })).toBeVisible();
-  await expect(page.locator(".bh-title")).toBeVisible();
-  await expect(page.locator(".bh-title")).toContainText("ملابس صغيرة، لفرحة كبيرة.");
+  await expect(page.getByRole("heading", { level: 1, name: "ملابس صغيرة، لفرحة كبيرة." })).toBeVisible();
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
-  await page.getByRole("link", { name: "أولاد" }).first().click();
+  await page.getByRole("link", { name: /تسوّق للأولاد/ }).click();
   await expect(page.getByText("الأولاد الصغار")).toBeVisible();
   await page.goto("/product/fleece-bear-overall?lang=ar");
   await page.getByRole("button", { name: /أضف إلى السلة/ }).click();

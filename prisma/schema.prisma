@@ -38,7 +38,6 @@ model Product {
   createdAt      DateTime    @default(now()) @map("created_at")
   variants       Variant[]
   updatedAt      DateTime    @updatedAt @map("updated_at")
-  // Added by supabase/migrations/202611140001_product_colors.sql.
   nameAr         String         @default("") @map("name_ar")
   descriptionAr  String         @default("") @map("description_ar")
   colorMode      String         @default("multiple") @map("color_mode")
@@ -521,11 +520,39 @@ model CampaignRecipient {
 }
 
 model Owner {
-  id        String   @id @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id           String         @id @db.Uuid
+  email        String?        @unique
+  passwordHash String?        @map("password_hash")
+  role         String         @default("owner")
+  sessions     OwnerSession[]
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
 
   @@map("owners")
+}
+
+model OwnerSession {
+  id        String              @id @default(uuid()) @db.Uuid
+  ownerId   String              @map("owner_id") @db.Uuid
+  owner     Owner               @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  tokens    OwnerRefreshToken[]
+  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime            @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime?           @map("revoked_at") @db.Timestamptz(3)
+
+  @@index([ownerId])
+  @@index([expiresAt])
+  @@map("owner_sessions")
+}
+
+model OwnerRefreshToken {
+  digest    String       @id
+  sessionId String       @map("session_id") @db.Uuid
+  session   OwnerSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  usedAt    DateTime?    @map("used_at") @db.Timestamptz(3)
+
+  @@index([sessionId])
+  @@map("owner_refresh_tokens")
 }
 
 model WhatsAppKey {
@@ -535,4 +562,21 @@ model WhatsAppKey {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("whatsapp_keys")
+}
+
+// Covers and ordered color galleries refer to the verified delivery URL. The
+// media_references view exposes their product, color and position without copying them.
+model MediaAsset {
+  id        String   @id @db.Uuid
+  publicId  String   @unique @map("public_id")
+  secureUrl String?  @unique @map("secure_url")
+  format    String?
+  width     Int?
+  height    Int?
+  state     String   @default("uploading")
+  sourceUrl String?  @unique @map("source_url")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([state, createdAt])
+  @@map("media_assets")
 }

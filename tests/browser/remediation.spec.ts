@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, replayLocalPost, type Page } from "../helpers/local-browser";
 
 async function addProduct(page: Page) {
   await page.goto("/product/fleece-bear-overall");
@@ -39,7 +39,7 @@ for (const width of [390, 768, 1280]) {
   });
 }
 
-test("Maternity and Outlet have products and useful category pages", async ({ page, request }) => {
+test("Maternity and Outlet have products and useful category pages", async ({ page, localRequest: request }) => {
   for (const category of ["maternity", "outlet"]) {
     await page.goto(`/category/${category}`);
     expect(await page.locator(".shop-grid .product-card").count()).toBeGreaterThan(0);
@@ -188,7 +188,7 @@ test("Arabic checkout translates Whish selection, confirmation, success and erro
   await expect(page.locator(".checkout-done")).not.toContainText("awaiting Whish");
 });
 
-test("refresh recovers a committed Whish order after a lost response and an empty bag", async ({ page }) => {
+test("refresh recovers a committed Whish order after a lost response and an empty bag", async ({ page, baseURL, localRequest }) => {
   await addProduct(page);
   await page.goto("/checkout");
   await fillCheckout(page);
@@ -206,17 +206,22 @@ test("refresh recovers a committed Whish order after a lost response and an empt
   let resolveLost!: () => void;
   const responseLost = new Promise<void>((resolve) => { resolveLost = resolve; });
   let placements = 0;
-  await page.route("**/checkout*", async (route) => {
+  let placementStatus: number | undefined;
+  await page.route((url) => url.origin === baseURL && url.pathname.startsWith("/checkout"), async (route) => {
     const request = route.request();
     if (request.method() === "POST" && request.postDataJSON()?.intent === "place-order") {
       placements++;
-      await route.fetch(); // The isolated fixture commits; the browser never receives its response.
-      await route.abort("failed");
-      resolveLost();
-    } else await route.continue();
+      try {
+        placementStatus = (await replayLocalPost(localRequest, request)).status();
+      } finally {
+        await route.abort("failed");
+        resolveLost();
+      }
+    } else await route.fallback();
   });
   await page.getByRole("button", { name: "Place Whish order", exact: true }).click();
   await responseLost;
+  expect(placementStatus).toBe(201);
   await page.evaluate(() => localStorage.setItem("boys-girlz:v1", JSON.stringify({ cart: [], wishlist: [] })));
   await page.reload();
   await expect(page.getByRole("heading", { name: "Your order has been received." })).toBeVisible();

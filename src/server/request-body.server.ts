@@ -1,6 +1,6 @@
 // Bound streams before decoding so missing or dishonest Content-Length cannot bypass the cap.
 export async function readRequestBytes(
-  request: Request,
+  request: Pick<Request, "body" | "headers">,
   limit: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const declared = request.headers.get("content-length");

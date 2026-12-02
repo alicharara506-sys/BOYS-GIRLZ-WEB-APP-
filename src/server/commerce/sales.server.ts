@@ -14,6 +14,12 @@ import {
 } from "./rules";
 import { cashEvent, journal, paymentAccount, type Tx } from "./ledger.server";
 import { offersVariant, saleQuantityLimit } from "../../domain/saleAvailability";
+import { isLocalRuntimeDatabase } from "../../../scripts/database-connection.mjs";
+
+export function requireLocalDemo(demo: boolean | undefined) {
+  if (demo && !isLocalRuntimeDatabase())
+    throw new CommerceError("Sample sales require a local development database.", 403);
+}
 
 export async function atomic<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -56,6 +62,7 @@ export const fullOrder = {
 } as const;
 
 export async function createSale(raw: SaleInput) {
+  requireLocalDemo(raw.demo);
   return atomic((tx) => sell(tx, raw));
 }
 // Both quotation and placement use this calculation inside a Serializable transaction.
@@ -63,6 +70,7 @@ export async function createSale(raw: SaleInput) {
 export async function priceSale(tx: Tx, raw: SaleInput) {
   const input = saleSchema.parse(raw);
   const config = await settings(tx);
+  requireLocalDemo(input.demo || config.demo);
   if (
     new Set(
       input.items.filter((i) => i.variantId).map((item) => item.variantId),
@@ -240,6 +248,7 @@ export async function sell(
   },
 ) {
   const parsed = saleSchema.parse(raw);
+  requireLocalDemo(parsed.demo);
   const fingerprint = context?.fingerprint || saleFingerprint(raw);
   const existing = await tx.order.findUnique({
     where: { requestKey: parsed.requestKey },

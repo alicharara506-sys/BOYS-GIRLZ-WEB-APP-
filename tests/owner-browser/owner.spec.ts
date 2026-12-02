@@ -1,9 +1,9 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "../helpers/local-browser";
 test.skip(
-  process.env.BNG_TEST_SUPABASE !== "1" ||
+  process.env.BNG_TEST_DATABASE !== "1" ||
     !process.env.BNG_TEST_ADMIN_EMAIL ||
     !process.env.BNG_TEST_ADMIN_PASSWORD,
-  "Needs an explicitly selected Supabase test project and owner login.",
+  "Needs an explicitly selected local test database and owner login.",
 );
 test("inline shop/category creation preserves product fields, zero-stock and unlisted sales complete", async ({
   page,
@@ -138,7 +138,7 @@ test("inline shop/category creation preserves product fields, zero-stock and unl
   await expect(publicPage.locator(".detail-price")).toContainText("$8.00");
   await page.getByLabel("Online price $", { exact: true }).fill("12");
   await page.getByRole("button", { name: "Save product", exact: true }).click();
-  await expect(publicPage.locator(".detail-price")).toContainText("$10.00");
+  await expect(publicPage.locator(".detail-price")).toContainText("$10.00", { timeout: 55000 });
   await publicPage.close();
   expect(browserErrors).toEqual([]);
 });
@@ -170,7 +170,7 @@ test("cold owner navigation keeps controls disabled until hydration and retains 
   await page.route("**/src/entry.client.tsx*", async (route) => {
     clientRequested = true;
     await clientGate;
-    await route.continue();
+    await route.fallback();
   });
   await page.goto("/admin/products/new", { waitUntil: "commit" });
   try {

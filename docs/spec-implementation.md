@@ -1,5 +1,7 @@
 # Specification mapping and verification
 
+Historical record. Current configuration, release commands and verification are maintained in the [backend migration runbook](backend-migration.md).
+
 | Specification area | Actual repository path | Change |
 |---|---|---|
 | Shared schema, policies, decimal projections, catalog notifications, Storage | supabase/migrations/202611040001_shared_shop.sql and 202611040002_access_and_storage.sql | EXTEND |

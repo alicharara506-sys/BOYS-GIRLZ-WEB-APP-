@@ -1,5 +1,4 @@
 import { Prisma } from "@prisma/client";
-import { publicSupabase } from "../supabase.server";
 import { finalPrice } from "../../domain/pricing";
 import { financials } from "../../domain/financials";
 import { businessDate } from "../../domain/businessDate";
@@ -623,19 +622,22 @@ function serialize<T>(value: T): Serialized<T> {
   return value as Serialized<T>;
 }
 export type CommerceSnapshot = Awaited<ReturnType<typeof commerceSnapshot>>;
-const baseColumns =
-  "id,slug,name,description,price_cents,online_price_cents,discount_type,discount_value,category,condition,published,created_at,gender,brand,image_url,image_index,featured,visibility,archived,product_variants(id,size,color,stock,active)";
-// Supported deployments apply the color/condition migrations before starting this build.
-const colorColumns =
-  ",name_ar,description_ar,color_mode,product_colors(name,name_ar,hex,images,available,position)";
-type StoredColor = {
-  name: string;
-  name_ar: string;
-  hex: string;
-  images: unknown;
-  available: boolean;
-  position: number;
-};
+// Public response fields are selected explicitly at the server boundary.
+const publicProduct = {
+  id: true, slug: true, name: true, nameAr: true, description: true, descriptionAr: true,
+  onlinePrice: true, discountType: true, discountValue: true, category: true, condition: true,
+  createdAt: true, gender: true, brand: true, imageUrl: true, imageIndex: true,
+  featured: true, colorMode: true,
+  variants: {
+    where: { active: true }, orderBy: { id: "asc" },
+    select: { size: true, color: true, stock: true },
+  },
+  colorDetails: {
+    orderBy: { position: "asc" },
+    select: { name: true, nameAr: true, hex: true, images: true, available: true, position: true },
+  },
+} satisfies Prisma.ProductSelect;
+type PublicProduct = Prisma.ProductGetPayload<{ select: typeof publicProduct }>;
 function storedImages(value: unknown): ColorImage[] {
   return Array.isArray(value)
     ? value
@@ -647,51 +649,33 @@ function storedImages(value: unknown): ColorImage[] {
     : [];
 }
 async function loadStorefrontCatalog() {
-  const query = (columns: string) =>
-    publicSupabase()
-      .from("products")
-      .select(columns)
-      .eq("visibility", "website_and_pos")
-      .eq("archived", false)
-      .eq("published", true)
-      .order("id", { ascending: true });
-  // PostgREST limits a response to 1,000 rows by default. Explicit pages avoid silently
-  // truncating the shop, while the supported 5,000-product catalog bounds cached memory.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- untyped Supabase client rows
-  const rows: any[] = [];
+  const rows: PublicProduct[] = [];
   let cursor: string | undefined;
   for (;;) {
-    let page = query(baseColumns + colorColumns);
-    if (cursor) page = page.gt("id", cursor);
-    const result = await page.range(0, 499);
-    if (result.error)
-      throw new Error("The shared catalog could not be loaded.");
-    rows.push(...(result.data || []));
-    if (rows.length > 5000)
-      throw new CommerceError(
-        "This catalog exceeds the supported 5,000 products.",
-      );
-    if ((result.data || []).length < 500) break;
-    cursor = rows[rows.length - 1].id;
+    const page: PublicProduct[] = await db.product.findMany({
+      select: publicProduct,
+      where: {
+        published: true, archived: false, visibility: "website_and_pos",
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      orderBy: { id: "asc" }, take: 500,
+    });
+    rows.push(...page);
+    if (rows.length > 5000) throw new CommerceError("This catalog exceeds the supported 5,000 products.");
+    if (page.length < 500) break;
+    cursor = page[page.length - 1].id;
   }
   // Cursor pages stay stable when other products are inserted/deleted between reads.
   // Retain the catalog's original newest/date ordering after assembling the bounded set.
   rows.sort(
     (a, b) =>
-      Date.parse(b.created_at) - Date.parse(a.created_at) ||
-      String(a.id).localeCompare(String(b.id)),
+      b.createdAt.getTime() - a.createdAt.getTime() ||
+      a.id.localeCompare(b.id),
   );
   return {
     enabled: true,
     products: rows.map((p) => {
-      const variants = (
-        p.product_variants as {
-          size: string;
-          color: string;
-          stock: number;
-          active: boolean;
-        }[]
-      ).filter((v) => v.active);
+      const variants = p.variants;
       const variantColors = [...new Set(variants.map((v) => v.color))];
       const allSizes = sortSizes([...new Set(variants.map((v) => v.size))]);
       // Online orders need stock on the shelf, so a size with none left shows as unavailable.
@@ -708,20 +692,17 @@ async function loadStorefrontCatalog() {
       const colorInStock = (color: string) =>
         inStock.some((v) => v.color === color);
       // Color details, in the shop's order, only for colors that still have sellable variants.
-      const colorVariants: ProductColor[] = (
-        (p.product_colors || []) as StoredColor[]
-      )
+      const colorVariants: ProductColor[] = p.colorDetails
         .filter((c) => variantColors.includes(c.name))
-        .sort((a, b) => a.position - b.position)
         .map((c) => ({
           name: c.name,
-          nameAr: c.name_ar,
+          nameAr: c.nameAr,
           hex: c.hex,
           images: storedImages(c.images),
           available: c.available && colorInStock(c.name),
           sizes: sizesOf(c.name),
         }));
-      const detailed = (p.product_colors || []).length > 0;
+      const detailed = p.colorDetails.length > 0;
       // Even legacy products need a per-color stock intersection. Missing owner details
       // use their existing cover photo and swatch; no color/size combination is invented.
       for (const name of variantColors.filter(
@@ -731,7 +712,7 @@ async function loadStorefrontCatalog() {
           name,
           nameAr: "",
           hex: colorHex[name] || "#b7b7b7",
-          images: p.image_url ? [{ url: p.image_url }] : [],
+          images: p.imageUrl ? [{ url: p.imageUrl }] : [],
           available: !detailed && colorInStock(name),
           sizes: sizesOf(name),
         });
@@ -744,39 +725,39 @@ async function loadStorefrontCatalog() {
           ]
         : variantColors;
       return {
-        id: p.slug as string,
-        name: p.name as string,
-        description: p.description as string,
+        id: p.slug,
+        name: p.name,
+        description: p.description,
         price:
-          finalPrice(p.online_price_cents, {
-            discountType: p.discount_type,
-            discountValue: p.discount_value,
+          finalPrice(p.onlinePrice, {
+            discountType: p.discountType,
+            discountValue: p.discountValue,
           }) / 100,
-        originalPrice: p.discount_type
-          ? (p.online_price_cents as number) / 100
+        originalPrice: p.discountType
+          ? p.onlinePrice / 100
           : undefined,
         category: p.category as Category,
         gender: p.gender as "Boys" | "Girls" | "Unisex",
         condition: (p.condition === "like-new" ? "like-new" : "new") as
           "new" | "like-new",
-        createdAt: p.created_at as string,
-        productType: p.category as string,
-        image: p.image_index as number,
+        createdAt: p.createdAt.toISOString(),
+        productType: p.category,
+        image: p.imageIndex,
         imageUrl:
           (detailed ? colorVariants[0]?.images[0]?.url : undefined) ||
-          p.image_url ||
+          p.imageUrl ||
           null,
         // A product with color details is sellable while at least one color is available.
         available: colorVariants.some((c) => c.available),
         sizes: allSizes,
         colors,
         model: "set" as const,
-        isNew: p.featured as boolean,
-        brand: p.brand as string,
-        nameAr: (p.name_ar as string | undefined) || undefined,
-        descriptionAr: (p.description_ar as string | undefined) || undefined,
+        isNew: p.featured,
+        brand: p.brand,
+        nameAr: p.nameAr || undefined,
+        descriptionAr: p.descriptionAr || undefined,
         colorMode: detailed
-          ? (p.color_mode as ColorMode)
+          ? (p.colorMode as ColorMode)
           : colorVariants.length === 1
             ? ("single" as const)
             : ("multiple" as const),
@@ -786,7 +767,13 @@ async function loadStorefrontCatalog() {
   };
 }
 
-type StorefrontCatalog = Awaited<ReturnType<typeof loadStorefrontCatalog>>;
+export async function catalogRevision() {
+  const [row] = await db.$queryRaw<{ revision: string }[]>`SELECT revision::text FROM public.catalog_revision WHERE id = 1`;
+  if (!row) throw new Error("Catalog revision is unavailable.");
+  return row.revision;
+}
+
+type StorefrontCatalog = Awaited<ReturnType<typeof loadStorefrontCatalog>> & { revision: string };
 let catalogCache: {
   revision: string;
   at: number;
@@ -802,23 +789,14 @@ export function clearCatalogCache() {
 export async function storefrontCatalog(): Promise<StorefrontCatalog> {
   if (catalogInFlight) return catalogInFlight;
   catalogInFlight = (async () => {
-    const revision = await publicSupabase()
-      .from("catalog_revision")
-      .select("updated_at")
-      .eq("id", 1)
-      .single();
-    const key =
-      !revision.error && revision.data
-        ? String(revision.data.updated_at)
-        : null;
+    const key = await catalogRevision();
     if (
-      key &&
       catalogCache?.revision === key &&
       Date.now() - catalogCache.at < 60_000
     )
       return catalogCache.value;
-    const value = await loadStorefrontCatalog();
-    if (key) catalogCache = { revision: key, at: Date.now(), value };
+    const value = { ...await loadStorefrontCatalog(), revision: key };
+    catalogCache = { revision: key, at: Date.now(), value };
     return value;
   })();
   try {

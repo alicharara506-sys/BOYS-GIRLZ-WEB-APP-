@@ -1,12 +1,36 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, restrictBrowser, type Page } from "../helpers/local-browser";
+import { createServer } from "node:http";
+import { once } from "node:events";
+
+test("a redirect cannot send browser traffic to a second origin, including with JavaScript disabled", async ({ page, browser, baseURL }) => {
+  let arrivals = 0;
+  // A second loopback origin stands in for the off-machine target. No external host is contacted.
+  const other = createServer((_request, response) => { arrivals++; response.end("unexpected"); });
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  const noJs = await browser.newContext({ baseURL, javaScriptEnabled: false, serviceWorkers: "block" });
+  try {
+    await restrictBrowser(noJs, baseURL!);
+    const address = other.address();
+    if (!address || typeof address === "string") throw new Error("Expected local test address.");
+    const start = new URL("/__test_redirect", baseURL).href;
+    const destination = `http://127.0.0.1:${address.port}/must-stay-empty`;
+    for (const tab of [page, await noJs.newPage()]) {
+      await tab.route(start, (route) => route.fulfill({ status: 307, headers: { Location: destination } }));
+      await expect(tab.goto(start)).rejects.toThrow();
+    }
+    expect(arrivals).toBe(0);
+  } finally {
+    await noJs.close();
+    await new Promise<void>((resolve, reject) => other.close((error) => error ? reject(error) : resolve()));
+  }
+});
 
 async function expectHomeHero(page: Page) {
-  await expect(page.getByRole("heading", { level: 1, name: "Kids Clothes, Baby Essentials & Toys" })).toBeVisible();
-  await expect(page.locator(".bh-title")).toBeVisible();
-  await expect(page.locator(".bh-title")).toContainText("Little clothes, for big smiles.");
+  await expect(page.getByRole("heading", { level: 1, name: "Little clothes, for big smiles." })).toBeVisible();
 }
 
-test("home and product pages contain useful HTML before JavaScript runs", async ({ request, browser }) => {
+test("home and product pages contain useful HTML before JavaScript runs", async ({ localRequest: request, browser, baseURL }) => {
   for (const [path, heading] of [
     ["/", "Little clothes,"],
     ["/category/boys", "Little Boys"],
@@ -21,14 +45,15 @@ test("home and product pages contain useful HTML before JavaScript runs", async 
     expect(html, path).toContain(heading);
   }
 
-  const context = await browser.newContext({ javaScriptEnabled: false });
+  const context = await browser.newContext({ baseURL, javaScriptEnabled: false, serviceWorkers: "block" });
+  await restrictBrowser(context, baseURL!);
   const page = await context.newPage();
   await page.goto("/product/fleece-bear-overall");
   await expect(page.getByRole("heading", { name: "Fleece Bear Overall" })).toBeVisible();
   await context.close();
 });
 
-test("invalid URLs return real HTTP 404 responses", async ({ request }) => {
+test("invalid URLs return real HTTP 404 responses", async ({ localRequest: request }) => {
   for (const path of [
     "/not-a-page",
     "/category/not-a-category",
@@ -90,7 +115,7 @@ test("the home journey uses the original logo artwork without WebGL", async ({ p
   await expect(page.locator(".bh-stage")).toBeVisible();
   await expect(page.locator(".bh-stage .home-mascot")).toHaveCount(2);
   await expect(page.locator(".bh canvas")).toHaveCount(0);
-  await page.getByRole("link", { name: "Shop Boys" }).first().click();
+  await page.getByRole("link", { name: /Shop Boys/ }).first().click();
   await expect(page).toHaveURL(/\/category\/boys$/);
   await expect(page.getByRole("img", { name: "Original Boys & Girlz blue B character" })).toBeVisible();
   await expect(page.locator(".category-scene .home-mascot-boy")).toHaveCount(1);

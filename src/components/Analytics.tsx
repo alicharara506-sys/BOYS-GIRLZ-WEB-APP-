@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 import { useLocale } from "../i18n/Locale";
 import { business } from "../config/business";
+import { isAdminPath } from "../domain/routePathname.mjs";
 
 declare global {
   interface Window { dataLayer?: unknown[]; gtag?: (...args: unknown[]) => void }
@@ -14,7 +15,7 @@ export default function Analytics() {
   const { language } = useLocale();
   const initialized = useRef(false);
   useEffect(() => {
-    if (pathname.startsWith("/admin")) return;
+    if (isAdminPath(pathname)) return;
     if (!/^G-[A-Z0-9]+$/.test(measurementId)) return;
     if (!initialized.current) {
       initialized.current = true;

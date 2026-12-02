@@ -1,3 +1,3 @@
-# Owner sign-in
+# Owner setup
 
-See ../SETUP.md and commerce-admin.md. This version authenticates through Supabase Auth and the private owners allowlist. In this workspace the existing owner login was provisioned into Supabase Auth with its password preserved; the private .data/admin-login.txt file contains those details. A fresh installation needs its own owner account and allowlist entry.
+Create the owner through the one-time backend bootstrap described in [SETUP.md](../SETUP.md). Preserve the imported allowlist UUID when activating an existing shop. Sign in at `/admin/login`. The [owner workflows](commerce-admin.md) cover POS, products and inventory.

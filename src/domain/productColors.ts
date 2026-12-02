@@ -42,6 +42,13 @@ export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"
 // Upload limit per photo. The server then compresses it (see server/image.server.ts).
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
+export function photoSources(url: string, sizes: string) {
+  if (!/^https:\/\/res\.cloudinary\.com\/[\w-]+\/image\/upload\/v\d+\/boys-girlz\/products\/[a-f\d-]{36}\.webp$/.test(url)) return {};
+  const srcSet = [160, 320, 640, 960, 1600].map((width) =>
+    `${url.replace("/upload/", `/upload/c_limit,w_${width},f_auto,q_auto/`)} ${width}w`).join(", ");
+  return { srcSet, sizes };
+}
+
 export function isLocalProductImageUrl(url: string): boolean {
   return /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\/storage\/v1\/object\/public\/product-images\/[a-z0-9_-]+\.(?:png|jpg|webp|gif)$/i.test(url);
 }

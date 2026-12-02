@@ -575,11 +575,7 @@ export function ProductEditor({ data, id }: Props & { id: string }) {
                 }}
               />
             </label>
-            <Field
-              name="imageUrl"
-              label="Or HTTPS image URL"
-              value={product?.imageUrl || ""}
-            />
+            <input type="hidden" name="imageUrl" value={product?.imageUrl || ""} />
             <input
               name="imageIndex"
               type="hidden"

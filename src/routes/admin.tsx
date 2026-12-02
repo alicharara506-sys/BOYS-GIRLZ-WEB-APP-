@@ -9,9 +9,12 @@ import {
 } from "react-router";
 import { ZodError } from "zod";
 import { AdminLogin } from "../admin/AdminLogin";
+import OwnerSession from "../admin/OwnerSession";
+import { readFormBody } from "../server/request-body.server";
 import CommerceApp from "../admin/commerce/CommerceApp";
 import {
   adminHeaders,
+  adminReturnPath,
   getLoginState,
   loginAdmin,
   logoutAdmin,
@@ -65,17 +68,14 @@ export async function loader({ request }: Route.LoaderArgs) {
   const path = routePathname(url.pathname).replace(/\/+$/, "");
   if (path.toLowerCase() === "/admin/login") {
     const state = await getLoginState(request);
-    if (state.email) throw redirect("/admin", { headers: state.headers });
+    const returnTo = adminReturnPath(url.searchParams.get("returnTo"));
+    if (state.email) throw redirect(returnTo, { headers: state.headers });
     return data(
       {
         login: true as const,
         ...state,
         headers: undefined,
-        // Prefills the email on a local copy only; the live sign-in page never shows it.
-        localEmail:
-          process.env.NODE_ENV === "production"
-            ? ""
-            : process.env.BNG_ADMIN_EMAIL || "",
+        returnTo,
       },
       { headers: state.headers },
     );
@@ -104,6 +104,7 @@ export async function loader({ request }: Route.LoaderArgs) {
         },
       ),
       csrfToken: user.csrfToken,
+      expiresAt: user.expiresAt,
       email: user.email,
     },
     { headers: user.headers },
@@ -114,9 +115,8 @@ export async function action({ request }: Route.ActionArgs) {
     .replace(/\/+$/, "")
     .toLowerCase();
   if (path === "/admin/logout") return logoutAdmin(request);
-  const form = await readAdminForm(request);
-  if (path === "/admin/login") return loginAdmin(request, form);
-  const user = await requireAdminMutation(request, form);
+  if (path === "/admin/login") return loginAdmin(request, await readFormBody(request, 16 * 1024));
+  const { user, form } = await requireAdminMutation(request, readAdminForm);
   let uploaded: Awaited<ReturnType<typeof saveAdminImage>> = null;
   try {
     const intent = String(form.get("intent") || "");
@@ -168,17 +168,15 @@ export default function AdminRoute() {
   const state = useLoaderData<typeof loader>();
   const result = useActionData<{ csrfToken?: string }>();
   return state.login ? (
-    <AdminLogin
-      csrfToken={result?.csrfToken || state.csrfToken}
-      configured={state.configured}
-      localEmail={state.localEmail}
-    />
+    <>
+      {state.renewable && <OwnerSession returnTo={state.returnTo} />}
+      <AdminLogin csrfToken={result?.csrfToken || state.csrfToken} configured={state.configured} />
+    </>
   ) : (
-    <CommerceApp
-      snapshot={state.snapshot}
-      csrfToken={state.csrfToken}
-      email={state.email}
-    />
+    <>
+      <OwnerSession expiresAt={state.expiresAt} />
+      <CommerceApp snapshot={state.snapshot} csrfToken={state.csrfToken} email={state.email} />
+    </>
   );
 }
 export function ErrorBoundary() {
@@ -190,7 +188,7 @@ export function ErrorBoundary() {
           ? "Please refresh and sign in again."
           : "The admin page could not be loaded."}
       </h1>
-      <p>Check your Supabase connection and sign-in details.</p>
+      <p>Reload the page or sign in again to continue.</p>
       <Link to="/admin/login">Return to sign in</Link>
     </main>
   );

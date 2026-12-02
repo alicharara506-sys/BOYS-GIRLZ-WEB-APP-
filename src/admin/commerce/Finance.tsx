@@ -1144,7 +1144,7 @@ export function ShopSettings({ data }: Props) {
               />
               <Check
                 name="demo"
-                label="Testing workspace — mark new sales as sample data"
+                label="Local development only — mark new sales as sample data"
                 value={s.demo}
               />
             </div>
@@ -1194,7 +1194,7 @@ export function ShopSettings({ data }: Props) {
         <div className="co-integration-grid">
           {[
             ["Storefront", "Connected to this website", "green"],
-            ["Database", "Supabase · shared stock", "green"],
+            ["Database", "PostgreSQL · shared stock", "green"],
             ["Whish", "Owner-confirmed payment recording", "amber"],
           ].map(([name, description, tone]) => (
             <div key={name}>
@@ -1205,7 +1205,7 @@ export function ShopSettings({ data }: Props) {
         </div>
         <p className="co-help">
           The owner account, shared database, image storage, and campaign
-          history use the same Supabase project.
+          history use the same PostgreSQL database.
         </p>
       </Panel>
     </>

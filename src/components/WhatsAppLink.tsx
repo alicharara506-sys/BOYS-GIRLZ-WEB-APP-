@@ -48,7 +48,7 @@ export function WhatsAppOrderOption({ cart, onClick }: { cart: CartItem[]; onCli
   const [area, setArea] = useState("");
   const [spot, setSpot] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState<"" | "busy" | "denied">("");
-  const base = whatsAppOrderMessage(cart, language, t, productById);
+  const base = whatsAppOrderMessage(cart, productById, language, t);
   if (!base || !whatsAppUrl(base)) return null;
 
   const locate = () => {

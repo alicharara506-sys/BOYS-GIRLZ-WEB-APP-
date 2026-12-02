@@ -1,6 +1,8 @@
 import { type RouteConfig, index, layout, route } from "@react-router/dev/routes";
 
 export default [
+  route("api/catalog/revision", "routes/catalog-revision.ts"),
+  route("api/auth/:operation", "routes/auth.ts"),
   route("admin/export", "routes/admin-export.tsx"),
   route("admin/media", "routes/admin-media.tsx"),
   route("admin/financial-metrics", "routes/admin-financial-metrics.tsx"),

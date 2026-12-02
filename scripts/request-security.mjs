@@ -1,11 +1,11 @@
 import { isIP } from "node:net";
-import { routePathname } from "../src/domain/routePathname.mjs";
+import { isAdminPath, routePathname } from "../src/domain/routePathname.mjs";
 export { routePathname } from "../src/domain/routePathname.mjs";
 
 // The admin route supplies DENY. Avoid appending the public policy to the same
 // response, including route spellings that Router matches case-insensitively.
 export function frameOptionsPolicy(req, res, next) {
-  if (!/^\/admin(?:\/|\.data(?:\/|$)|$)/i.test(routePathname(req.path)))
+  if (!isAdminPath(req.path))
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
   next();
 }

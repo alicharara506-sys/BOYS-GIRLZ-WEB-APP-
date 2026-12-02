@@ -1,15 +1,15 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { test, expect } from "@playwright/test";
+import { test, expect, replayLocalPost } from "../helpers/local-browser";
 import { db } from "../../src/server/commerce/db.server";
 import { enforceLocalTestEnvironment } from "../../scripts/test-environment.mjs";
 
 const ready = enforceLocalTestEnvironment();
-test.skip(!ready, "Requires the explicitly selected isolated local Supabase stack.");
+test.skip(!ready, "Requires the explicitly selected isolated local PostgreSQL database.");
 test.afterAll(async () => { if (ready) await db.$disconnect(); });
 
 // Acceptance records stay in the dedicated test stack for inspection, just like
 // the existing owner workflow. This test never sends a payment or a message.
-test("real online quote, lost-response recovery and owner cancellation preserve one order", async ({ page }) => {
+test("real online quote, lost-response recovery and owner cancellation preserve one order", async ({ page, baseURL, localRequest }) => {
   const browserErrors: string[] = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
   const unique = randomUUID();
@@ -27,7 +27,7 @@ test("real online quote, lost-response recovery and owner cancellation preserve 
       variants: { create: { sku: unique, barcode: unique, size: "One size", color, stock: 1, averageCost: 300 } },
     }, include: { variants: true },
   });
-  await db.promo.create({ data: { code: promoCode, kind: "fixed", amount: 100 } });
+  await db.promo.create({ data: { code: promoCode, kind: "fixed", amount: 600 } });
 
   await page.goto("/shop");
   const colorFilter = page.getByRole("group", { name: "Color", exact: true })
@@ -35,27 +35,13 @@ test("real online quote, lost-response recovery and owner cancellation preserve 
   await expect(colorFilter).toBeVisible();
   await colorFilter.click();
   await expect(page.getByRole("link", { name: product.name, exact: true }).first()).toBeVisible();
-  let catalogSubscribed = false;
-  page.on("websocket", (socket) => {
-    socket.on("framereceived", ({ payload }) => {
-      try {
-        const raw = JSON.parse(String(payload));
-        const frame = Array.isArray(raw)
-          ? { topic: raw[2], event: raw[3], payload: raw[4] }
-          : raw;
-        if (frame.topic === "realtime:catalog-refresh" && frame.event === "phx_reply" && frame.payload?.status === "ok")
-          catalogSubscribed = true;
-      } catch { /* Other socket frames are unrelated to catalog subscription. */ }
-    });
-  });
   await page.goto(`/product/${product.slug}`);
   await page.getByRole("button", { name: /Add to bag —/ }).click();
-  await expect.poll(() => catalogSubscribed).toBe(true);
   await db.productColor.updateMany({ where: { productId: product.id }, data: { available: false } });
-  await expect(page.locator(".add-main")).toBeDisabled();
+  await expect(page.locator(".add-main")).toBeDisabled({ timeout: 55_000 });
   await expect(page.getByRole("button", { name: "Shopping bag, 0 items", exact: true })).toBeVisible();
   await db.productColor.updateMany({ where: { productId: product.id }, data: { available: true } });
-  await expect(page.locator(".add-main")).toBeEnabled();
+  await expect(page.locator(".add-main")).toBeEnabled({ timeout: 55_000 });
   await page.locator(".add-main").click();
   await expect(page.getByRole("button", { name: "Shopping bag, 1 items", exact: true })).toBeVisible();
   await page.goto("/checkout");
@@ -66,7 +52,7 @@ test("real online quote, lost-response recovery and owner cancellation preserve 
   await page.getByLabel("Street and building").fill("Disposable test address");
   await page.getByLabel("Promo code (optional)").fill(promoCode);
   await page.getByRole("button", { name: "Review order", exact: true }).click();
-  await expect(page.locator(".summary-strong")).toContainText("$103.00");
+  await expect(page.locator(".summary-strong")).toContainText("$98.00");
   const requestKey = await page.evaluate(() => sessionStorage.getItem("boys-girlz:checkout-request"));
   if (!requestKey) throw new Error("The quoted order must have a durable retry key.");
 
@@ -74,18 +60,18 @@ test("real online quote, lost-response recovery and owner cancellation preserve 
   let resolveLost!: () => void;
   let placementError: string | undefined;
   const responseLost = new Promise<void>((resolve) => { resolveLost = resolve; });
-  await page.route("**/checkout*", async (route) => {
+  await page.route((url) => url.origin === baseURL && url.pathname.startsWith("/checkout"), async (route) => {
     const request = route.request();
     if (request.method() === "POST" && request.postDataJSON()?.intent === "place-order") {
       placements++;
       try {
-        const response = await route.fetch();
+        const response = await replayLocalPost(localRequest, request);
         if (!response.ok()) placementError = `Order action returned ${response.status()}.`;
       } finally {
         await route.abort("failed");
         resolveLost();
       }
-    } else await route.continue();
+    } else await route.fallback();
   });
   await page.getByRole("button", { name: "Place Cash on Delivery order", exact: true }).click();
   await responseLost;
@@ -94,11 +80,11 @@ test("real online quote, lost-response recovery and owner cancellation preserve 
   await page.evaluate(() => localStorage.setItem("boys-girlz:v1", JSON.stringify({ cart: [], wishlist: [] })));
   await page.reload();
   await expect(page.getByRole("heading", { name: "Your order has been received." })).toBeVisible();
-  await expect(page.locator(".checkout-done-total")).toContainText("$103.00");
+  await expect(page.locator(".checkout-done-total")).toContainText("$98.00");
   expect(placements).toBe(1);
 
   const order = await db.order.findUniqueOrThrow({ where: { requestKey } });
-  expect({ total: order.total, shipping: order.shipping, discount: order.discount }).toEqual({ total: 10300, shipping: 500, discount: 100 });
+  expect({ total: order.total, shipping: order.shipping, discount: order.discount }).toEqual({ total: 9800, shipping: 500, discount: 600 });
   expect(await db.order.count({ where: { requestKey } })).toBe(1);
   expect((await db.promo.findUniqueOrThrow({ where: { code: promoCode } })).used).toBe(1);
   expect((await db.variant.findUniqueOrThrow({ where: { id: product.variants[0].id } })).stock).toBe(0);

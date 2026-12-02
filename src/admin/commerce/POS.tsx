@@ -287,7 +287,7 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
       <div className="co-page-head">
         <div>
           <p className="co-eyebrow">
-            {online ? "DEMO STOREFRONT" : "READY FOR LITTLE ADVENTURES"}
+            {online ? "STOREFRONT" : "READY FOR LITTLE ADVENTURES"}
           </p>
           <h1>
             {online ? "New online order" : "Point of sale"}
@@ -295,7 +295,7 @@ export default function POS({ data }: { data: CommerceSnapshot }) {
           </h1>
           <p>
             {online
-              ? "Creates an unpaid demo online order using the same stock as the shop."
+              ? "Create an online order from the shop’s shared inventory."
               : "Find a favorite, pick a size, and send them off smiling."}
           </p>
         </div>

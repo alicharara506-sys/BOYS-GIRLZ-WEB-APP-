@@ -6,15 +6,15 @@ import { createRequestHandler } from "@react-router/express";
 import { drainServer } from "./server-lifecycle.mjs";
 
 if (process.env.NODE_ENV === "production") throw new Error("The storefront fixture server is local testing only.");
-for (const key of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "DATABASE_URL", "BNG_ADMIN_EMAIL"]) process.env[key] = "";
+for (const key of ["DATABASE_URL", "DIRECT_URL", "JWT_ACCESS_SECRET", "CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "VITE_GA_MEASUREMENT_ID", "LEGACY_IMAGE_ORIGINS"]) process.env[key] = "";
+process.env.VITE_CATALOG_VERIFIED = "false";
 
 const disabled = `const disabled = () => { throw new Error("External services are disabled in the UI fixture server."); };`;
 const fixturePlugin = {
   name: "isolated-storefront-fixtures", enforce: "pre",
   transform(_source, id) {
     const path = id.replaceAll("\\", "/").split("?")[0];
-    if (path.endsWith("/src/server/commerce/db.server.ts")) return `${disabled} export const db = new Proxy({}, { get: disabled }); export const commerceEnabled = () => true; export async function closeDatabase() {}`;
-    if (path.endsWith("/src/server/supabase.server.ts")) return `${disabled} export const supabaseConfig = disabled; export const publicSupabase = disabled; export const storageSupabase = disabled;`;
+    if (path.endsWith("/src/server/commerce/db.server.ts")) return `${disabled} export const db = new Proxy({}, { get: disabled }); export const useDirectDatabase = disabled; export const commerceEnabled = () => true; export async function closeDatabase() {}`;
     if (path.endsWith("/src/components/Analytics.tsx")) return "export default function Analytics() { return null; }";
     if (path.endsWith("/src/server/site.server.ts")) return `
       import { DEFAULT_DELIVERY } from "/src/domain/delivery.ts";
@@ -25,11 +25,13 @@ const fixturePlugin = {
     if (path.endsWith("/src/server/admin-auth.server.ts")) return `${disabled}
       export const adminHeaders = {"Cache-Control":"no-store","X-Frame-Options":"DENY"};
       export async function getLoginState() { return {email:null,csrfToken:"fixture-only",configured:false,headers:new Headers(adminHeaders)}; }
-      export const requireAdmin = disabled; export const requireAdminMutation = disabled;
-      export const loginAdmin = disabled; export const logoutAdmin = disabled;`;
+      export const requireAdmin = disabled; export const requireAdminMutation = disabled; export const verifyAdminPost = disabled;
+      export const loginAdmin = disabled; export const logoutAdmin = disabled; export const ownerMe = disabled;
+      export const refreshAdmin = disabled; export const adminReturnPath = () => "/admin";`;
     if (path.endsWith("/src/server/commerce/queries.server.ts")) return `${disabled}
-      import {products} from "/src/data/products.ts";
-      export async function storefrontCatalog() { return {enabled:true, products}; }
+      import {products} from "/tests/fixtures/catalog.ts";
+      export async function catalogRevision() { return "fixture"; }
+      export async function storefrontCatalog() { return {enabled:true, products, revision:"fixture"}; }
       export const commerceSnapshot = disabled; export const financialMetrics = disabled;
       export function clearCatalogCache() {}`;
     if (path.endsWith("/src/routes/checkout.tsx")) return `

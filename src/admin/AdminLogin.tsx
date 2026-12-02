@@ -14,19 +14,17 @@ export function AdminLogin({
   csrfToken,
   configured,
   error,
-  localEmail,
 }: {
   csrfToken: string;
   configured: boolean;
   error?: string;
-  localEmail?: string;
 }) {
   const action = useActionData<ActionResult>();
   const busy = useNavigation().state !== "idle";
   return (
     <div className="bg-admin bg-admin-login">
       <div className="bg-admin-login-art">
-        <Link to="/" className="bg-admin-login-logo">
+        <Link to="/" reloadDocument className="bg-admin-login-logo">
           <img
             src="/assets/boys-girlz-logo.webp"
             alt="Boys & Girlz"
@@ -83,7 +81,6 @@ export function AdminLogin({
                   name="email"
                   required
                   autoComplete="username"
-                  defaultValue={localEmail}
                   placeholder="you@example.com"
                 />
               </label>
@@ -111,7 +108,7 @@ export function AdminLogin({
               </p>
             </div>
           )}
-          <Link className="bg-admin-back" to="/">
+          <Link className="bg-admin-back" to="/" reloadDocument>
             <ArrowLeft size={15} />
             Back to the storefront
           </Link>

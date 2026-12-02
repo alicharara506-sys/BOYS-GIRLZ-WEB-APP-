@@ -1,10 +1,9 @@
-import { categories, productById, products, type Product } from "../data/products.ts";
+import { categories } from "../data/products.ts";
 
 // This module is also used by the sitemap generator and SEO report. Keep it free of
 // browser APIs and build-time environment access so the same facts are used everywhere.
 export type SeoLanguage = "en" | "ar";
 export type SeoKind = "home" | "page" | "collection" | "product" | "utility" | "error";
-export type SeoOptions = { catalogVerified?: boolean };
 export type Breadcrumb = { path: string; name: string };
 export type PageSeo = {
   path: string;
@@ -109,22 +108,6 @@ const categoryCopy: Record<string, { en: PageCopy; ar: PageCopy }> = {
   },
 };
 
-const arabicProducts: Record<string, string> = {
-  "Everyday Overshirt": "قميص يومي واسع", "Gingham Day Dress": "فستان مربعات يومي", "Sunday Cotton Dress": "فستان قطني ليوم الأحد", "Happy Days Tee": "قميص أيام سعيدة",
-  "Adventure Overalls": "أوفرول المغامرات", "Fleece Bear Overall": "أوفرول الدب الناعم", "Little Safari Romper": "رومبر السفاري الصغير",
-  "Knit Hooded Cardigan": "كارديغان محبوك بغطاء رأس", "Teddy Bear Sweater Set": "طقم كنزة الدب", "Cloud Puffer Overall": "أوفرول شتوي مبطّن",
-  "Little Cloud Booties": "حذاء السحابة الصغير", "Bunny’s First Cuddles": "أرنب العناق الأول", "The Sunday Maternity Dress": "فستان أمومة ليوم الأحد",
-  "Blueberry Snuggle Suit": "بدلة التوت الأزرق الناعمة", "Little Explorer Playsuit": "بدلة المستكشف الصغير",
-  "Rosebud Knit Cardigan": "كارديغان الورد المحبوك", "Sweet Dreams Romper": "رومبر أحلام سعيدة",
-  "Blush Teddy Cardigan": "كارديغان الدب الوردي", "Little Cub Lounge Set": "طقم الدب الصغير المريح",
-  "Everyday Safari Sleepsuit": "بدلة نوم السفاري", "First Steps Knit Booties": "حذاء الخطوات الأولى المحبوك",
-  "Cozy Toes Gift Set": "طقم هدية للأقدام الدافئة", "Tiny Treasures Booties": "حذاء الكنوز الصغيرة", "Bedtime Bunny": "أرنب وقت النوم",
-  "Little Friend Plush Bunny": "أرنب الصديق الصغير", "Golden Bath Duck": "بطّة الاستحمام الذهبية", "Soft Embrace Nursing Dress": "فستان رضاعة ناعم",
-  "Bloom Maternity Wrap": "فستان أمومة ملفوف", "Easy Days Maternity Dress": "فستان أمومة مريح", "Winter Bear Snowsuit": "بدلة الدب الشتوية",
-  "Peach Blossom Cardigan": "كارديغان زهر الخوخ", "Oatmeal Teddy Set": "طقم الدب بلون الشوفان", "Hug Me Bunny Gift": "هدية الأرنب عانقني",
-  "Like New Bear Playsuit": "بدلة الدب شبه الجديدة", "Like New Blush Cardigan": "كارديغان وردي شبه جديد", "Like New Cozy Gift Set": "طقم هدية دافئ شبه جديد",
-};
-
 export function cleanPath(path: string): string {
   const pathname = path.split(/[?#]/, 1)[0] || "/";
   return pathname === "/" ? "/" : `/${pathname.replace(/^\/+|\/+$/g, "")}`;
@@ -138,16 +121,6 @@ export function localizedPath(path: string, language: SeoLanguage): string {
 export function canonicalUrl(path: string, language: SeoLanguage, siteUrl: string): string {
   if (!siteUrl) return "";
   return `${siteUrl.replace(/\/+$/, "")}${localizedPath(path, language)}`;
-}
-
-// The catalogue may store a straight apostrophe where this map has a curly one ("Bunny's").
-export function localProductName(name: string, language: SeoLanguage): string {
-  if (language !== "ar") return name;
-  return arabicProducts[name] || arabicProducts[name.replace(/'/g, "’")] || name;
-}
-
-export function productName(product: Product, language: SeoLanguage): string {
-  return localProductName(product.name, language);
 }
 
 export function categoryLabel(category: string, language: SeoLanguage): string {
@@ -224,7 +197,7 @@ export function productStructuredData({ url, siteUrl, language, sku, name, descr
   };
 }
 
-export function getPageSeo(path: string, language: SeoLanguage = "en", { catalogVerified = false }: SeoOptions = {}): PageSeo {
+export function getPageSeo(path: string, language: SeoLanguage = "en"): PageSeo {
   const pathname = cleanPath(path);
   const home = { path: "/", name: pages["/"][language].label };
   const definition = pages[pathname];
@@ -237,21 +210,6 @@ export function getPageSeo(path: string, language: SeoLanguage = "en", { catalog
   if (category) {
     const copy = categoryCopy[category][language];
     return { path: pathname, ...copy, kind: "collection", indexable: true, breadcrumbs: [home, { path: "/shop", name: pages["/shop"][language].label }, { path: pathname, name: copy.label }] };
-  }
-  const product = pathname.startsWith("/product/") ? productById(pathname.slice("/product/".length)) : undefined;
-  if (product) {
-    const name = productName(product, language);
-    return {
-      path: pathname,
-      title: language === "ar" ? `${name} | بويز آند غيرلز` : `${name} | Boys & Girlz`,
-      description: language === "ar"
-        ? `${name} لدى بويز آند غيرلز في لبنان. راجع تفاصيل المنتج المدرجة وتواصل مع المتجر لتأكيد التوفّر الحالي قبل الطلب.`
-        : `${name} in Lebanon at Boys & Girlz. Check the listed details and ask the shop about current availability before ordering.`,
-      h1: name,
-      kind: "product",
-      indexable: catalogVerified,
-      breadcrumbs: [home, { path: `/category/${product.category.toLowerCase()}`, name: categoryCopy[product.category][language].label }, { path: pathname, name }],
-    };
   }
   return {
     path: pathname,
@@ -267,11 +225,10 @@ export function getPageSeo(path: string, language: SeoLanguage = "en", { catalog
 export const PUBLIC_PAGE_PATHS = [
   "/", "/shop", "/about", "/brands", "/contact", "/faq", "/help/shipping", "/help/returns", "/help/sizing",
   ...categories.map((category) => `/category/${category.toLowerCase()}`),
-  ...products.map((product) => `/product/${product.id}`),
 ];
 
-export function getPublicPagePaths(options: SeoOptions = {}): string[] {
-  return PUBLIC_PAGE_PATHS.filter((path) => getPageSeo(path, "en", options).indexable);
+export function getPublicPagePaths(): string[] {
+  return PUBLIC_PAGE_PATHS.filter((path) => getPageSeo(path).indexable);
 }
 
 export function breadcrumbStructuredData(page: PageSeo, language: SeoLanguage, siteUrl: string) {
@@ -283,17 +240,11 @@ export function breadcrumbStructuredData(page: PageSeo, language: SeoLanguage, s
   };
 }
 
-export function pageStructuredData(page: PageSeo, language: SeoLanguage, siteUrl: string, options: SeoOptions = {}) {
+export function pageStructuredData(page: PageSeo, language: SeoLanguage, siteUrl: string) {
   if (!siteUrl || !page.indexable) return undefined;
   const url = canonicalUrl(page.path, language, siteUrl);
   if (page.kind === "collection") return { "@context": "https://schema.org", "@type": "CollectionPage", "@id": `${url}#page`, url, name: page.title, description: page.description, inLanguage: language };
-  if (page.kind !== "product" || !options.catalogVerified) return undefined;
-  const product = productById(page.path.slice("/product/".length));
-  if (!product) return undefined;
-  return productStructuredData({
-    url, siteUrl, language, sku: product.id, name: productName(product, language), description: product.description,
-    category: product.category, price: product.price, condition: product.condition, brand: product.brand,
-  });
+  return undefined;
 }
 
 type GlobalSchemaOptions = {

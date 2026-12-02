@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { Client } from "pg";
 import { enforceLocalTestEnvironment } from "../scripts/test-environment.mjs";
-import { supabaseDatabaseConfig } from "../scripts/supabase-connection.mjs";
+import { databaseConfig } from "../scripts/database-connection.mjs";
 import { db, closeDatabase } from "../src/server/commerce/db.server";
-import { publicSupabase } from "../src/server/supabase.server";
+import { loader as pollRevision } from "../src/routes/catalog-revision";
+import { catalogRevision } from "../src/server/commerce/queries.server";
 import {
   clearCatalogCache,
   commerceSnapshot,
@@ -22,6 +23,28 @@ const productIds = Array.from({ length: 1001 }, () => randomUUID());
 const variantIds = productIds.map(() => randomUUID());
 const slug = (index: number) => `${prefix}-${String(index).padStart(4, "0")}`;
 const sku = (index: number) => `${prefix}-sku-${String(index).padStart(4, "0")}`;
+
+test("revision endpoint supports conditional reads and committed category changes advance the revision", { skip: !ready }, async () => {
+  const poll = (headers?: Record<string, string>) => pollRevision({
+    request: new Request("http://127.0.0.1/api/catalog/revision", { headers }), params: {}, context: {},
+  });
+  const first = await poll();
+  const etag = first.headers.get("etag");
+  assert.equal(first.status, 200);
+  assert.ok(etag);
+  const { revision } = await first.json();
+  assert.equal((await poll({ "If-None-Match": etag })).status, 304);
+  const shop = await db.shop.create({ data: { name: prefix } });
+  try {
+    const group = await db.category.create({ data: { name: "Revision check", slug: prefix, shopId: shop.id } });
+    assert.notEqual(await catalogRevision(), revision);
+    const saved = await catalogRevision();
+    await db.category.delete({ where: { id: group.id } });
+    assert.notEqual(await catalogRevision(), saved);
+  } finally {
+    await db.shop.delete({ where: { id: shop.id } });
+  }
+});
 
 before(async () => {
   if (!ready) return;
@@ -73,10 +96,8 @@ after(async () => {
   }
 });
 
-test("local DB: public catalog crosses the real PostgREST row cap without losing fixture products", { skip: !ready }, async (t) => {
-  const raw = await publicSupabase().from("products").select("slug").like("slug", `${prefix}-%`);
-  assert.ifError(raw.error);
-  assert.equal(raw.data?.length, 1000, "the dedicated default stack reproduces PostgREST's 1,000-row response cap");
+test("local DB: public catalog serves more than 1,000 database rows without losing fixture products", { skip: !ready }, async (t) => {
+  assert.equal(await db.product.count({ where: { slug: { startsWith: prefix } } }), 1001);
 
   clearCatalogCache();
   const started = performance.now();
@@ -91,7 +112,7 @@ test("local DB: public catalog crosses the real PostgREST row cap without losing
   const warm = await storefrontCatalog();
   const warmMs = performance.now() - warmStarted;
   assert.equal(warm.products.filter((product) => product.id.startsWith(`${prefix}-`)).length, 1001);
-  t.diagnostic(JSON.stringify({ fixtureProducts: 1001, plainResponseRows: raw.data?.length, coldMs: Math.round(coldMs), warmMs: Math.round(warmMs) }));
+  t.diagnostic(JSON.stringify({ fixtureProducts: 1001, coldMs: Math.round(coldMs), warmMs: Math.round(warmMs) }));
 });
 
 test("local DB: authoritative revision refreshes cached price, stock, owner color and public metadata", { skip: !ready }, async () => {
@@ -169,7 +190,7 @@ test("local DB: foreign keys, unique SKU/barcodes and product condition CHECK re
 
     // Execute directly in PostgreSQL so the CHECK assertion proves SQLSTATE and
     // the named database constraint, rather than accepting client validation.
-    const connection = new Client(supabaseDatabaseConfig());
+    const connection = new Client(databaseConfig());
     try {
       await connection.connect();
       await assert.rejects(connection.query(

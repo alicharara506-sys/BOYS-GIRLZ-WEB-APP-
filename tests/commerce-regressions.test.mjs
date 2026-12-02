@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import process from "node:process";
 import { tsImport } from "tsx/esm/api";
 import { commerceFixture, checkoutInput } from "./helpers/commerce-fixture.mjs";
 const { priceSale, sell, transitionOnlineOrder, returnItems } = await tsImport(
@@ -17,6 +18,46 @@ const orderInput = {
   items: [{ variantId: "v1", quantity: 2 }],
   payments: [{ method: "whish", amount: 4000 }],
 };
+
+test("sample intents and settings stop before remote writes, while genuine sales and local samples still work", async () => {
+  const saved = { DATABASE_URL: process.env.DATABASE_URL, NODE_ENV: process.env.NODE_ENV };
+  const previous = globalThis.bngPrisma;
+  const sample = { ...orderInput, demo: true };
+  const config = {
+    shipping: 0, freeShipping: 0, pointsPerDollar: 0, pointValue: 0, returnDays: 30,
+    shopName: "Fixture", shopPhone: "", shopAddress: "", receiptFooter: "", demo: true,
+  };
+  const f = commerceFixture();
+  try {
+    // The repository and transaction are both in memory, including the hosted-URL case.
+    globalThis.bngPrisma = new Proxy({}, { get: () => assert.fail("Demo command touched the database") });
+    process.env.DATABASE_URL = "postgresql://fixture@remote.invalid/shop";
+    process.env.NODE_ENV = "development";
+    const denied = /Sample sales require a local development database/;
+    await assert.rejects(runCommand("settings", config), denied);
+    await assert.rejects(runCommand("sale", sample), denied);
+    await assert.rejects(runCommand("sale-quote", { ...sample, channel: "online" }), denied);
+    await assert.rejects(sell(f.tx, sample), denied);
+    f.state.config.demo = true;
+    await assert.rejects(sell(f.tx, orderInput), denied);
+    assert.equal(f.state.calls.catalogReads, 0);
+    assert.equal(f.state.calls.customerWrites, 0);
+    assert.equal(f.state.orders.length, 0);
+    f.state.config.demo = false;
+    assert.equal((await sell(f.tx, orderInput)).demo, false);
+    process.env.DATABASE_URL = "postgresql://fixture@127.0.0.1/shop_test";
+    assert.equal((await sell(f.tx, { ...sample, requestKey: "second-local-sale" })).demo, true);
+    process.env.NODE_ENV = "production";
+    await assert.rejects(runCommand("settings", config), denied);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (previous) globalThis.bngPrisma = previous;
+    else delete globalThis.bngPrisma;
+  }
+});
 
 for (const [price, shipping] of [
   [9800, 500],
@@ -45,6 +86,11 @@ test("promo crossing free-delivery threshold is explicitly quoted before placeme
     used: 0,
   };
   const input = checkoutInput({ promoCode: "ONE" });
+  // A $1 discount would add $5 delivery and increase the total. The shop rejects it.
+  await assert.rejects(() => quoteStorefrontOrder(f.tx, input), /increase your total/);
+  assert.equal(f.state.orders.length, 0);
+  assert.equal(f.state.promo.used, 0);
+  f.state.promo.amount = 600;
   const { quote } = await quoteStorefrontOrder(f.tx, input);
   assert.deepEqual(
     [
@@ -53,7 +99,7 @@ test("promo crossing free-delivery threshold is explicitly quoted before placeme
       quote.shippingCents,
       quote.totalCents,
     ],
-    [9900, 100, 500, 10300],
+    [9900, 600, 500, 9800],
   );
   assert.equal(f.state.promo.used, 0);
   await assert.rejects(
@@ -68,7 +114,7 @@ test("promo crossing free-delivery threshold is explicitly quoted before placeme
       totalCents: 1,
     }),
   );
-  assert.equal(reply.totals.totalCents, 10300);
+  assert.equal(reply.totals.totalCents, 9800);
   assert.equal(f.state.promo.used, 1);
   assert.equal(f.state.variant.stock, 4);
 });
@@ -373,7 +419,7 @@ test("Serializable and request-key conflicts retry the actual atomic wrapper wit
     "../src/server/commerce/sales.server.ts",
     import.meta.url,
   );
-  const previous = globalThis.bngSupabasePrisma;
+  const previous = globalThis.bngPrisma;
   try {
     for (const [code, meta] of [
       ["P2034", {}],
@@ -382,7 +428,7 @@ test("Serializable and request-key conflicts retry the actual atomic wrapper wit
     ]) {
       let attempts = 0;
       const f = commerceFixture();
-      globalThis.bngSupabasePrisma = {
+      globalThis.bngPrisma = {
         $transaction: async (work, options) => {
           assert.equal(options.isolationLevel, "Serializable");
           if (++attempts === 1)
@@ -397,8 +443,8 @@ test("Serializable and request-key conflicts retry the actual atomic wrapper wit
       assert.equal(attempts, 2);
     }
   } finally {
-    if (previous) globalThis.bngSupabasePrisma = previous;
-    else delete globalThis.bngSupabasePrisma;
+    if (previous) globalThis.bngPrisma = previous;
+    else delete globalThis.bngPrisma;
   }
 });
 
@@ -484,8 +530,8 @@ test("exchange retries bind the replacement sale to the committed return", async
       payments: [{ method: "credit", amount: 2000 }],
     },
   };
-  const previous = globalThis.bngSupabasePrisma;
-  globalThis.bngSupabasePrisma = {
+  const previous = globalThis.bngPrisma;
+  globalThis.bngPrisma = {
     $transaction: (work) => f.transaction(work),
   };
   try {
@@ -521,7 +567,7 @@ test("exchange retries bind the replacement sale to the committed return", async
       /different order/,
     );
   } finally {
-    if (previous) globalThis.bngSupabasePrisma = previous;
-    else delete globalThis.bngSupabasePrisma;
+    if (previous) globalThis.bngPrisma = previous;
+    else delete globalThis.bngPrisma;
   }
 });

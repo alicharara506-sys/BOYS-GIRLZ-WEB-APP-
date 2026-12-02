@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { colorHex, type Product } from "../data/products";
-import { colorDetails, colorImages } from "../domain/productColors";
+import { colorDetails, colorImages, photoSources } from "../domain/productColors";
 import { ProductImage } from "./ProductCard";
 import { useLocale } from "../i18n/Locale";
 
@@ -21,13 +21,13 @@ export default function ProductGallery({ product, color }: { product: Product; c
       <span className="photo-glow" aria-hidden="true" />
       <div className="photo-viewer">
         {current
-          ? <img src={current} alt={`${name}, ${colorName}${images.length > 1 ? ` (${index + 1}/${images.length})` : ""}`} width="800" height="800" fetchPriority="high" decoding="async" className="product-photo" data-color={color} />
+          ? <img src={current} {...photoSources(current, "(max-width: 800px) 100vw, 720px")} alt={`${name}, ${colorName}${images.length > 1 ? ` (${index + 1}/${images.length})` : ""}`} width="800" height="800" fetchPriority="high" decoding="async" className="product-photo" data-color={color} />
           : <ProductImage product={product} priority />}
       </div>
     </div>
     {images.length > 1 && <div className="gallery-thumbs color-thumbs" role="group" aria-label={`${colorName} · ${t("Photos")}`}>
       {images.map((url, i) => <button key={url} type="button" className={i === index ? "active" : ""} aria-pressed={i === index} aria-label={`${t("Photo")} ${i + 1}`} onClick={() => setIndex(i)}>
-        <img src={url} alt="" width="120" height="120" loading="lazy" decoding="async" className="product-photo" />
+        <img src={url} {...photoSources(url, "120px")} alt="" width="120" height="120" loading="lazy" decoding="async" className="product-photo" />
       </button>)}
     </div>}
     {!current && !product.imageUrl && <p className="small-muted">{t("Verified product photography is being prepared. Please contact the shop for current photos before ordering.")}</p>}
